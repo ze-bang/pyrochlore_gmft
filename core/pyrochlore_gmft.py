@@ -1808,6 +1808,75 @@ class piFluxSolver:
         Ep = self.GS() + self.MFE_condensed()
         return np.real(Ep)
 
+    def MFE_proper(self):
+        """Proper mean-field energy: expectation value of the spin Hamiltonian.
+
+        Evaluates <H_spin>_MF using the variational energy formula from
+        Lee, Onoda & Balents, PRB 86, 104412 (2012), Appendix A.1.2 (Eq. 67).
+
+        The variational energy per pyrochlore site is:
+
+            E_var = (1/N_band) * sum_{k,m} [omega_m/2 + Jzz*eps_m/omega_m]
+                    - kappa * lambda + E_dc
+
+        where:
+          - omega_m = sqrt(2*Jzz*(eps_m + lambda)) is the spinon dispersion
+          - eps_m are eigenvalues of the MF matrix M(k) (without lambda)
+          - N_band = dim(M) is the total number of bands
+          - E_dc is the double-counting correction from Jpmpm MF decoupling
+
+        The identity omega_m/2 + Jzz*eps_m/omega_m = omega_m - Jzz*lambda/omega_m
+        combined with the constraint sum(Jzz/omega_m)/N_band = kappa yields:
+
+            E_var = mean(omega) - kappa*lambda + E_dc
+
+        This is valid for both Nambu (Jpmpm!=0) and non-Nambu (Jpmpm=0) cases,
+        and in both the QSL (uncondensed) and Higgs (condensed) phases. In the
+        Nambu case, the eigenvalues come in particle-hole pairs so mean(omega)
+        over all 4*size bands is the correct per-site average.
+
+        The double-counting correction E_dc arises from the MF decoupling of
+        the quartic Jpmpm interaction (hopping xi and pairing chi channels).
+        It vanishes when Jpmpm=0.
+
+        Returns
+        -------
+        E_proper : float
+            The proper mean-field ground-state energy per pyrochlore site.
+        """
+        # ---- Main energy: mean(omega) - kappa*lambda ----
+        # This is identical to GS() and valid for all cases
+        # (Nambu/non-Nambu, condensed/uncondensed).
+        E_main = self.GS()
+
+        # ---- Double-counting correction from Jpmpm MF decoupling ----
+        if self.Jpmpm == 0:
+            E_dc = 0.0
+        else:
+            size = int(self.E.shape[1] / 4)
+            N_phys = 2 * size
+
+            # The MF decoupling of the quartic Jpmpm interaction introduces
+            # terms that are counted twice: once when forming M(k) and once
+            # when computing <H> via Tr[G*M]. We subtract the MF constants.
+            #
+            # Hopping channel (xi = <Phi^dag_A Phi_B>):
+            #   E_dc_hop = -(Jpmpm/4) * sum_{mu!=nu} |xi_{mu,nu}|^2
+            # Pairing channel (chi = <Phi_A Phi_A>):
+            #   E_dc_pair = -(Jpmpm/8) * sum_{mu!=nu} |chi_{mu,nu}|^2
+            xi_sq = np.sum(notrace * np.abs(self.xi)**2)
+            E_dc_hop = -self.Jpmpm / 4 * xi_sq
+
+            chi_sq = np.sum(notrace[np.newaxis, :, :] * np.abs(self.chi)**2)
+            E_dc_pair = -self.Jpmpm / 8 * chi_sq
+
+            # Per-site double-counting
+            E_dc = (E_dc_hop + E_dc_pair) / N_phys
+
+        E_proper = E_main + E_dc
+
+        return np.real(E_proper)
+
     def graph(self, axes):
         """Plot the full spinon band structure along the BZ high-symmetry path."""
         calDispersion(self.lams, self.Jzz, self.Jpm, self.Jpmpm, self.h, self.n, self.theta, self.chi, self.xi,
