@@ -1,4 +1,21 @@
-# import pyrochlore_dispersion_pi_gang_chen as pygang
+"""Observables computation module for pyrochlore lattice gauge mean-field theory (GMFT).
+
+This module is the main observables computation layer, providing:
+
+- **Static Spin Structure Factor (SSSF)**: equal-time correlations in momentum space,
+  including local, global, transverse, and neutron scattering function (NSF) channels.
+- **Dynamic Spin Structure Factor (DSSF)**: frequency-resolved spin correlations
+  along high-symmetry k-paths through the Brillouin zone.
+- **Two-spinon continuum**: upper/lower edges and density of states via convolution.
+- **Quantum Fisher Information**: multipartite entanglement witness integrated
+  over momentum space.
+
+Supported HKL scattering planes: hhl, hk0, hhknk, hkk, hh2k, hnhl.
+
+Heavy q-point loops are parallelised with MPI (mpi4py) using a scatter–gather
+pattern: each rank computes a slice of the q-point grid and results are
+collected on rank 0 for I/O and plotting.
+"""
 import numpy as np
 
 from core.misc_helper import *
@@ -199,6 +216,16 @@ def _SSSF_plot_helper(d1, filename, hkl, Hr, Lr, vmin, vmax, cmap, interpolation
 
 
 def quantum_fisher_information(temp, filename, tosave):
+    """Compute quantum Fisher information from saved DSSF data.
+
+    Loads a DSSF file, applies the thermal spectral weight function,
+    integrates over frequency, and plots the result.
+
+    Args:
+        temp: Temperature (0 for zero-T, >0 for finite-T).
+        filename: Path to saved DSSF data file.
+        tosave: Output filename for the result.
+    """
     D = np.loadtxt(filename)
     size = int(np.sqrt(D.shape[0]))
     omega = np.linspace(0, 10, D.shape[1])
@@ -248,6 +275,23 @@ def quantum_fisher_information_K(D, temp):
 
 
 def deltas_beta(Ek, Eq, omega, beta, tol):
+    """Bose-factor-weighted spectral function for finite-temperature DSSF.
+
+    Computes the four thermal occupation channels (particle–particle,
+    particle–hole, hole–particle, hole–hole) broadened by Lorentzian
+    (Cauchy) peaks of width *tol*.
+
+    Args:
+        Ek: Spinon energies at K-points, shape (nK, nBands).
+        Eq: Spinon energies at Q-points, shape (nK, nBands).
+        omega: Frequency grid, 1-D array.
+        beta: Inverse temperature 1/T.
+        tol: Lorentzian broadening half-width.
+
+    Returns:
+        ndarray of shape (nK, nOmega, nBands, nBands) with the
+        thermally weighted spectral weight.
+    """
     size = Ek.shape[1]
     omsize = len(omega)
     Ekenlarged = contract('ik,j,w->iwkj', Ek, np.ones(size),np.ones(omsize))
@@ -261,6 +305,19 @@ def deltas_beta(Ek, Eq, omega, beta, tol):
     return A + B + C + D
 
 def SSSF_finite_temp_factor(Ek, Eq, beta):
+    """Finite-temperature Bose occupation factors for equal-time (SSSF) correlators.
+
+    Sums the four thermal channels without frequency dependence, giving
+    the static (equal-time) thermal weight matrix.
+
+    Args:
+        Ek: Spinon energies at K-points, shape (nK, nBands).
+        Eq: Spinon energies at Q-points, shape (nK, nBands).
+        beta: Inverse temperature 1/T.
+
+    Returns:
+        ndarray of shape (nK, nBands, nBands).
+    """
     size = Ek.shape[1]
     A = contract('ia, ib->iab', 1 + bose(beta, Ek), 1 + bose(beta, Eq))
     B = contract('ia, ib->iab', 1 + bose(beta, Ek), bose(beta, Eq))
@@ -269,6 +326,20 @@ def SSSF_finite_temp_factor(Ek, Eq, beta):
     return A + B + C + D
 
 def deltas(Ek, Eq, omega, tol):
+    """Zero-temperature spectral delta functions (Lorentzian broadened).
+
+    Returns δ(ω − E_k − E_q) broadened into a Cauchy/Lorentzian of
+    half-width *tol*, capturing the two-spinon creation channel at T = 0.
+
+    Args:
+        Ek: Spinon energies at K-points, shape (nK, nBands).
+        Eq: Spinon energies at Q-points, shape (nK, nBands).
+        omega: Frequency grid, 1-D array.
+        tol: Lorentzian broadening half-width.
+
+    Returns:
+        ndarray of shape (nK, nOmega, nBands, nBands).
+    """
     size = Ek.shape[1]
     omsize = len(omega)
     Ekenlarged = contract('ik,j,w->iwkj', Ek, np.ones(size),np.ones(omsize))
@@ -278,6 +349,19 @@ def deltas(Ek, Eq, omega, tol):
     return A
 
 def deltas_pairing(Ek, omega, tol):
+    """Pairing-channel spectral function.
+
+    Computes δ(ω − 2E_k), the spectral weight for pair creation at
+    twice the single-spinon energy, broadened by a Lorentzian.
+
+    Args:
+        Ek: Spinon energies, shape (nK, nBands).
+        omega: Frequency grid, 1-D array.
+        tol: Lorentzian broadening half-width.
+
+    Returns:
+        ndarray of shape (nK, nOmega, nBands).
+    """
     size = Ek.shape[1]
     omsize = len(omega)
     Ekenlarged = contract('ik,w->iwk', 2*Ek, np.ones(omsize))
@@ -288,6 +372,24 @@ def deltas_pairing(Ek, omega, tol):
 # region DSSF
 
 def Spm_Spp_omega(Ks, Qs, q, omega, tol, pyp0, beta=0):
+    """Compute S+-(q,ω) and S++(q,ω) dynamic correlators.
+
+    Evaluates the transverse spin–spin correlators in the frequency domain
+    using the spinon Green's functions and sublattice form factors.
+    Supports both zero- and finite-temperature via *beta*.
+
+    Args:
+        Ks: K-point array, shape (nK, 3).
+        Qs: Q-point array (Ks − q), shape (nK, 3).
+        q: Scattering wavevector, shape (3,).
+        omega: Frequency grid, 1-D array.
+        tol: Lorentzian broadening half-width.
+        pyp0: Solved piFluxSolver instance.
+        beta: Inverse temperature (0 for T = 0, default 0).
+
+    Returns:
+        (Spm, Spp): Each of shape (nOmega, nK, 4, 4).
+    """
     greenpK, tempE, A_pi_rs_rsp_here, A_pi_rs_rsp_pp_here, unitcell = pyp0.green_pi_branch_reduced(Ks, True)
     greenpQ, tempQ, A_pi_rs_rsp_here, A_pi_rs_rsp_pp_here, unitcell = pyp0.green_pi_branch_reduced(Qs, True)
 
@@ -296,7 +398,6 @@ def Spm_Spp_omega(Ks, Qs, q, omega, tol, pyp0, beta=0):
     else:
         size = int(tempE.shape[1]/4)
 
-    # Kreal = contract('ij,jk->ik',Ks-q/2, BasisBZA)
     Kreal = Ks-q/2
     if beta == 0:
         deltapm = deltas(tempE, tempQ, omega, tol)
@@ -323,6 +424,20 @@ def Spm_Spp_omega(Ks, Qs, q, omega, tol, pyp0, beta=0):
     return Spm, Spp
 
 def DSSF_core(q, omega, pyp0, tol):
+    """Compute the Dynamic Spin Structure Factor at a single q-point.
+
+    Returns local and global (polarisation-projected) Szz and Sxx
+    channels as functions of frequency.
+
+    Args:
+        q: Scattering wavevector, shape (3,).
+        omega: Frequency grid, 1-D array.
+        pyp0: Solved piFluxSolver instance.
+        tol: Lorentzian broadening half-width.
+
+    Returns:
+        (Szz, Sglobalzz, Sxx, Sglobalxx): Each 1-D arrays over omega.
+    """
     Ks = pyp0.pts
     Qs = Ks - q
     Spm, Spp = Spm_Spp_omega(Ks, Qs, q, omega, tol, pyp0)
@@ -391,6 +506,23 @@ def DSSF_int(qs, omega, pyp0, tol, dV=None):
     return Szz_int, Sglobalzz_int, Sxx_int, Sglobalxx_int
 
 def graph_DSSF(pyp0, E, K, tol, rank, size):
+    """MPI-parallel DSSF computation over a k-path.
+
+    Distributes q-points in *K* across MPI ranks, computes DSSF_core
+    at each point, and gathers results on rank 0.
+
+    Args:
+        pyp0: Solved piFluxSolver instance.
+        E: Frequency grid (omega), 1-D array.
+        K: Array of q-points along the k-path, shape (nQ, 3).
+        tol: Lorentzian broadening half-width.
+        rank: MPI rank of the current process.
+        size: Total number of MPI processes.
+
+    Returns:
+        (Szz, Sglobalzz, Sxx, Sglobalxx): Each shape (nQ, nOmega) on
+        rank 0, None on other ranks.
+    """
     comm = MPI.COMM_WORLD
     n = len(K) / size
 
@@ -434,6 +566,25 @@ def graph_DSSF(pyp0, E, K, tol, rank, size):
     return rectemp, rectemp1, rectemp2, rectemp3
 
 def TWOSPINON_core_dumb(E, Jpm, h, hn, flux, BZres, tol, Jpmpm=0):
+    """Two-spinon density of states via self-convolution.
+
+    Constructs a piFluxSolver for the given parameters, computes the
+    single-spinon DOS as broadened delta functions, then convolves it
+    with itself to obtain the two-spinon joint DOS.
+
+    Args:
+        E: Energy grid, 1-D array.
+        Jpm: Transverse exchange coupling.
+        h: Magnetic field magnitude.
+        hn: Field direction unit vector.
+        flux: Gauge flux configuration, array of length 4.
+        BZres: Brillouin-zone resolution.
+        tol: Lorentzian broadening half-width.
+        Jpmpm: Bond-dependent exchange (default 0).
+
+    Returns:
+        Normalised self-convolved DOS, 1-D array of length 2*len(E)−1.
+    """
     pyp0 = pycon.piFluxSolver(-2*Jpm-2*Jpmpm,1,-2*Jpm+2*Jpmpm,h=h,n=hn,flux=flux,BZres=BZres)
     pyp0.solvemeanfield()
     Ks = pyp0.pts
@@ -447,6 +598,25 @@ def TWOSPINON_core_dumb(E, Jpm, h, hn, flux, BZres, tol, Jpmpm=0):
     A = A/np.linalg.norm(A)
     return A
 def graph_2S_rho_dumb(E, Jpm, h, hn, flux, BZres, tol, rank, size):
+    """MPI-parallel two-spinon DOS over a parameter scan.
+
+    Scans over either *Jpm* or *h* (whichever is an array) and
+    gathers the two-spinon DOS results on rank 0.
+
+    Args:
+        E: Energy grid, 1-D array.
+        Jpm: Transverse exchange; scalar or 1-D array for scanning.
+        h: Field magnitudes; scalar or 1-D array for scanning.
+        hn: Field direction unit vector.
+        flux: Gauge flux configuration.
+        BZres: Brillouin-zone resolution.
+        tol: Lorentzian broadening half-width.
+        rank: MPI rank.
+        size: Total MPI processes.
+
+    Returns:
+        2-D array of DOS on rank 0, None on other ranks.
+    """
     comm = MPI.COMM_WORLD
     if isinstance(Jpm, np.ndarray):
         n = len(Jpm) / size
@@ -487,6 +657,25 @@ def graph_2S_rho_dumb(E, Jpm, h, hn, flux, BZres, tol, rank, size):
 
 
 def graph_2S_rho(E, Jpm, h, hn, BZres, rank, size, tol, Jpmpm=0):
+    """MPI-parallel two-spinon DOS with automatic flux switching.
+
+    Scans over field values *h*, choosing π-flux or 0-flux depending
+    on the coupling Jpm and a direction-dependent crossover threshold.
+
+    Args:
+        E: Energy grid, 1-D array.
+        Jpm: Transverse exchange coupling.
+        h: Array of field magnitudes to scan.
+        hn: Field direction unit vector.
+        BZres: Brillouin-zone resolution.
+        rank: MPI rank.
+        size: Total MPI processes.
+        tol: Lorentzian broadening half-width.
+        Jpmpm: Bond-dependent exchange (default 0).
+
+    Returns:
+        2-D array (nH, 2*len(E)−1) on rank 0, None on other ranks.
+    """
     comm = MPI.COMM_WORLD
     n = len(h) / size
 
@@ -510,16 +699,6 @@ def graph_2S_rho(E, Jpm, h, hn, BZres, rank, size, tol, Jpmpm=0):
     if rank == 0:
         rectemp = np.zeros((len(h), 2*len(E)-1), dtype=np.float64)
     for i in range(currsize):
-        # if Jpm == -0.3:
-        #     flux = np.ones(4) * np.pi
-        # elif Jpm == 0.03:
-        #     flux = np.zeros(4)
-        # elif currK[i] > change:
-        #     if (hn==h110).all():
-        #         flux = np.array([0,0,np.pi,np.pi])
-        #     else:
-        #         flux = np.zeros(4)
-        # else:
         flux = np.ones(4) * np.pi
         sendtemp[i] = TWOSPINON_core_dumb(E, Jpm, currK[i], hn, flux, BZres, tol, Jpmpm)
     sendcounts = np.array(comm.gather(sendtemp.shape[0] * sendtemp.shape[1], 0))
@@ -528,6 +707,24 @@ def graph_2S_rho(E, Jpm, h, hn, BZres, rank, size, tol, Jpmpm=0):
 
 
 def graph_2S_rho_111_a(E, Jpm, h, hn, BZres, rank, size, tol):
+    """MPI-parallel two-spinon DOS variant for [111] Jpm scanning.
+
+    Scans over Jpm values with a crossover at Jpm = −0.02 between
+    zero-flux and π-flux ansätze.
+
+    Args:
+        E: Energy grid, 1-D array.
+        Jpm: Array of Jpm values to scan.
+        h: Field magnitude (scalar).
+        hn: Field direction unit vector.
+        BZres: Brillouin-zone resolution.
+        rank: MPI rank.
+        size: Total MPI processes.
+        tol: Lorentzian broadening half-width.
+
+    Returns:
+        2-D array (nJpm, len(E)) on rank 0, None on other ranks.
+    """
     comm = MPI.COMM_WORLD
     n = len(Jpm) / size
 
@@ -551,6 +748,22 @@ def graph_2S_rho_111_a(E, Jpm, h, hn, BZres, rank, size, tol):
     return rectemp
 
 def DSSF_core_pedantic(q, omega, pyp0, tol, beta=0):
+    """Compute DSSF at a single q-point with sublattice-resolved output.
+
+    Unlike DSSF_core, this returns the full 4×4 sublattice matrix
+    for each frequency, enabling sublattice-decomposed analysis.
+
+    Args:
+        q: Scattering wavevector, shape (3,).
+        omega: Frequency grid, 1-D array.
+        pyp0: Solved piFluxSolver instance.
+        tol: Lorentzian broadening half-width.
+        beta: Inverse temperature (0 for T = 0, default 0).
+
+    Returns:
+        (Szz, Sglobalzz, Sxx, Sglobalxx): Each of shape
+        (nOmega, 4, 4).
+    """
     Ks = pyp0.pts
     Ks = contract('ia,ak->ik', Ks, BasisBZA)
     Qs = Ks - q
@@ -558,9 +771,6 @@ def DSSF_core_pedantic(q, omega, pyp0, tol, beta=0):
 
     Szz = (np.real(Spm) + np.real(Spp))
     Sxx = (np.real(Spm) - np.real(Spp))
-
-    # Szz = np.real(Spm)
-    # Sxx = np.real(Spp)
 
     Sglobalzz = contract('wijk,jk, i->wjk', Szz, g(q), pyp0.weights)
     Szz = contract('wijk, i->wjk', Szz, pyp0.weights)
@@ -570,6 +780,24 @@ def DSSF_core_pedantic(q, omega, pyp0, tol, beta=0):
     return Szz, Sglobalzz, Sxx, Sglobalxx
 
 def graph_DSSF_pedantic(pyp0, E, K, tol, rank, size, beta=0):
+    """MPI-parallel sublattice-resolved DSSF computation.
+
+    Same scatter–gather pattern as graph_DSSF but retains the 4×4
+    sublattice structure in each output array.
+
+    Args:
+        pyp0: Solved piFluxSolver instance.
+        E: Frequency grid (omega), 1-D array.
+        K: Array of q-points, shape (nQ, 3).
+        tol: Lorentzian broadening half-width.
+        rank: MPI rank.
+        size: Total MPI processes.
+        beta: Inverse temperature (default 0).
+
+    Returns:
+        (Szz, Sglobalzz, Sxx, Sglobalxx): Each shape
+        (nQ, nOmega, 4, 4) on rank 0, None on other ranks.
+    """
     comm = MPI.COMM_WORLD
     n = len(K) / size
 
@@ -598,7 +826,6 @@ def graph_DSSF_pedantic(pyp0, E, K, tol, rank, size, beta=0):
 
     for i in range(currsize):
         sendtemp[i], sendtemp1[i], sendtemp2[i], sendtemp3[i] = DSSF_core_pedantic(currK[i], E, pyp0, tol, beta)
-        # sendtemp[i] = DSSF_core_pedantic(currK[i], E, pyp0, tol)
 
     sendcounts = np.array(comm.gather(sendtemp.shape[0] * sendtemp.shape[1]*16, 0))
     sendcounts1 = np.array(comm.gather(sendtemp1.shape[0] * sendtemp1.shape[1]*16, 0))
@@ -611,7 +838,6 @@ def graph_DSSF_pedantic(pyp0, E, K, tol, rank, size, beta=0):
     comm.Gatherv(sendbuf=sendtemp3, recvbuf=(rectemp3, sendcounts3), root=0)
 
     return rectemp, rectemp1, rectemp2, rectemp3
-    # return rectemp
 
 
 # endregion
@@ -619,12 +845,38 @@ def graph_DSSF_pedantic(pyp0, E, K, tol, rank, size, beta=0):
 # region SSSF
 
 def SpmSpp(K, Q, q, pyp0, beta=0):
+    """Dispatcher for zero- or finite-temperature S+- and S++ correlators.
+
+    Args:
+        K: K-point array, shape (nK, 3).
+        Q: Q-point array, shape (nK, 3).
+        q: Scattering wavevector, shape (3,).
+        pyp0: Solved piFluxSolver instance.
+        beta: Inverse temperature (0 → zero-T, default 0).
+
+    Returns:
+        (Spm, Spp) from the appropriate temperature routine.
+    """
     if beta == 0:
         return SpmSpp_zerotemp(K,Q,q,pyp0)
     else:
         return SpmSpp_finite_temp(K,Q,q,pyp0, beta)
 
 def SpmSpp_zerotemp(K, Q, q, pyp0):
+    """Zero-temperature S+- and S++ equal-time correlators.
+
+    Uses the single-particle Green's functions and sublattice form
+    factors to compute the two transverse spin channels.
+
+    Args:
+        K: K-point array, shape (nK, 3).
+        Q: Q-point array, shape (nK, 3).
+        q: Scattering wavevector, shape (3,).
+        pyp0: Solved piFluxSolver instance.
+
+    Returns:
+        (Spm, Spp): Each of shape (nK, 4, 4).
+    """
     greenpK = pyp0.green_pi(K)
     greenpQ = pyp0.green_pi(Q)
     Kreal = contract('ij,jk->ik',K-q/2, BasisBZA)
@@ -652,6 +904,20 @@ def SpmSpp_zerotemp(K, Q, q, pyp0):
     return Spm, Spp
 
 def SpmSpp_finite_temp(K, Q, q, pyp0, beta):
+    """Finite-temperature S+- and S++ equal-time correlators.
+
+    Includes Bose occupation factors at inverse temperature *beta*.
+
+    Args:
+        K: K-point array, shape (nK, 3).
+        Q: Q-point array, shape (nK, 3).
+        q: Scattering wavevector, shape (3,).
+        pyp0: Solved piFluxSolver instance.
+        beta: Inverse temperature 1/T.
+
+    Returns:
+        (Spm, Spp): Each of shape (nK, 4, 4), divided by 2π.
+    """
     greenpK, tempE, A_pi_rs_rsp_here, A_pi_rs_rsp_pp_here, unitcell = pyp0.green_pi_branch_reduced(K, True)
     greenpQ, tempQ, A_pi_rs_rsp_here, A_pi_rs_rsp_pp_here, unitcell = pyp0.green_pi_branch_reduced(Q, True)
 
@@ -660,7 +926,6 @@ def SpmSpp_finite_temp(K, Q, q, pyp0, beta):
     else:
         size = int(tempE.shape[1]/4)
 
-    # Kreal = contract('ij,jk->ik',Ks-q/2, BasisBZA)
     Kreal = K-q/2
     deltapm = SSSF_finite_temp_factor(tempE, tempQ, beta)
 
@@ -684,6 +949,20 @@ def SpmSpp_finite_temp(K, Q, q, pyp0, beta):
 
 
 def SSSF_core_pedantic(q, v, pyp0):
+    """Compute SSSF at a single q-point with sublattice resolution.
+
+    Returns full 4×4 sublattice matrices for local, global, and NSF
+    channels of both Szz and Sxx.
+
+    Args:
+        q: Scattering wavevector in BZ coordinates, shape (3,).
+        v: Neutron polarisation vector, shape (3,) or (nK, 3).
+        pyp0: Solved piFluxSolver instance.
+
+    Returns:
+        (Szz, Szzglobal, SNSFzz, Sxx, Sxxglobal, SNSFxx):
+        Sublattice matrices (4×4) and NSF scalars.
+    """
     Ks = pyp0.pts
     Qs = Ks - q
 
@@ -708,6 +987,22 @@ def SSSF_core_pedantic(q, v, pyp0):
     return Szz, Szzglobal, SNSFzz, Sxx, Sxxglobal, SNSFxx
 
 def graph_SSSF_pedantic(pyp0, K, v, rank, size):
+    """MPI-parallel sublattice-resolved SSSF computation.
+
+    Distributes q-points across MPI ranks, calls SSSF_core_pedantic,
+    and gathers the 4×4 sublattice results on rank 0.
+
+    Args:
+        pyp0: Solved piFluxSolver instance.
+        K: Array of q-points, shape (nQ, 3).
+        v: Neutron polarisation direction.
+        rank: MPI rank.
+        size: Total MPI processes.
+
+    Returns:
+        Tuple of arrays on rank 0 (None on other ranks):
+        (Szz, Szzglobal, SNSFzz, Sxx, Sxxglobal, SNSFxx).
+    """
     comm = MPI.COMM_WORLD
     nK = len(K)
     nb = nK / size
@@ -761,6 +1056,20 @@ def graph_SSSF_pedantic(pyp0, K, v, rank, size):
 
 
 def SSSF_core(q, v, pyp0):
+    """Compute the Static Spin Structure Factor at a single q-point.
+
+    Returns local, global (transverse-projected), longitudinal,
+    and NSF channels for both Szz and Sxx.
+
+    Args:
+        q: Scattering wavevector in BZ coordinates, shape (3,).
+        v: Neutron polarisation direction, shape (3,).
+        pyp0: Solved piFluxSolver instance.
+
+    Returns:
+        (Szz, Sglobalzz, SglobalzzT, SNSFzz,
+         Sxx, Sglobalxx, SglobalxxT, SNSFxx): Scalars.
+    """
     Ks = pyp0.pts
     Qs = Ks - q
 
@@ -793,6 +1102,23 @@ def SSSF_core(q, v, pyp0):
     return Szz, Sglobalzz, SglobalzzT, SNSFzz, Sxx, Sglobalxx, SglobalxxT, SNSFxx
 
 def graph_SSSF(pyp0, K, V, rank, size):
+    """MPI-parallel SSSF computation over a q-point grid.
+
+    Distributes q-points across MPI ranks, calls SSSF_core at each,
+    and gathers scalar results on rank 0.
+
+    Args:
+        pyp0: Solved piFluxSolver instance.
+        K: Array of q-points, shape (nQ, 3).
+        V: Neutron polarisation direction.
+        rank: MPI rank.
+        size: Total MPI processes.
+
+    Returns:
+        Tuple of 8 arrays on rank 0 (None on other ranks):
+        (Szz, Sglobalzz, SglobalzzT, SNSFzz,
+         Sxx, Sglobalxx, SglobalxxT, SNSFxx).
+    """
     comm = MPI.COMM_WORLD
     nK = len(K)
     nb = nK / size
@@ -859,12 +1185,33 @@ def graph_SSSF(pyp0, K, V, rank, size):
 
 # region Graphing
 def DSSFgraph(D, filename, A, B):
+    """Plot DSSF as a colour-mapped image and save to PDF.
+
+    Args:
+        D: 2-D DSSF data array.
+        filename: Output filename (without extension).
+        A: Meshgrid for horizontal axis (k-path or Qx).
+        B: Meshgrid for vertical axis (omega).
+    """
     plt.imshow(D.T, interpolation="lanczos",origin='lower',extent =[A.min(), A.max(), B.min(), B.max()], aspect='auto')
     plt.ylabel(r'$\omega/J_{yy}$')
     plt.savefig(filename + ".pdf")
     plt.clf()
 
 def DSSFgraph_pedantic(D, filename, A, B, lowedge, upedge):
+    """Plot DSSF with two-spinon continuum boundaries and BZ labels.
+
+    Overlays lower and upper continuum edges and marks high-symmetry
+    points (Γ, X, W, K, L, U) with vertical dashed lines.
+
+    Args:
+        D: 2-D DSSF data array.
+        filename: Output filename (without extension).
+        A: k-path coordinate array.
+        B: Frequency array.
+        lowedge: Lower two-spinon continuum edge.
+        upedge: Upper two-spinon continuum edge.
+    """
     plt.imshow(D.T, interpolation="lanczos",origin='lower',extent =[A.min(), A.max(), B.min(), B.max()], aspect='auto')
 
 
@@ -892,10 +1239,23 @@ def DSSFgraph_pedantic(D, filename, A, B, lowedge, upedge):
     plt.clf()
 
 def plot_line(A, B, color):
+    """Plot a line segment between two 2-D points.
+
+    Args:
+        A: Start point, shape (2,).
+        B: End point, shape (2,).
+        color: Matplotlib colour/linestyle string.
+    """
     temp = np.array([A,B]).T
     plt.plot(temp[0], temp[1], color,zorder=5)
 
 def plot_text(A, text):
+    r"""Annotate high-symmetry points on the current axes.
+
+    Args:
+        A: Array of point positions, shape (n, 2).
+        text: Label string (e.g. r'$\Gamma$').
+    """
     temp = A + 0.05*np.array([1,-1])
     plt.text(temp[0,0],temp[0,1],text)
 
@@ -913,6 +1273,13 @@ def plot_BZ(offset, boundary, color='w--'):
         plot_line(B[i], B[(i + 1) % n_vertices], color)
 
 def plot_BZ_hhl(offset, boundary, color):
+    """Plot the HHL-plane Brillouin zone boundary (6-sided polygon).
+
+    Args:
+        offset: 2-D offset applied to boundary vertices.
+        boundary: 6×2 array of boundary vertices.
+        color: Matplotlib colour/linestyle string.
+    """
     B = boundary+offset
     plot_line(B[0],B[1],color)
     plot_line(B[1],B[2],color)
@@ -922,6 +1289,13 @@ def plot_BZ_hhl(offset, boundary, color):
     plot_line(B[5],B[0],color)
 
 def plot_BZ_hkk(offset, boundary, color):
+    """Plot the HKK-plane Brillouin zone boundary (8-sided polygon).
+
+    Args:
+        offset: 2-D offset applied to boundary vertices.
+        boundary: 8×2 array of boundary vertices.
+        color: Matplotlib colour/linestyle string.
+    """
     B = boundary+offset
     plot_line(B[0],B[1],color)
     plot_line(B[1],B[2],color)
@@ -934,6 +1308,18 @@ def plot_BZ_hkk(offset, boundary, color):
 
 
 def SSSFGraph_helper(d1, Hr, Lr, vmin, vmax):
+    """Common SSSF imshow setup with optional colour limits.
+
+    Displays a 2-D array as a Lanczos-interpolated image with a
+    colour bar.  Called by all SSSFGraph* functions.
+
+    Args:
+        d1: 2-D data array.
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        vmin: Minimum colour value (NaN for auto).
+        vmax: Maximum colour value (NaN for auto).
+    """
     if np.isnan(vmin) or np.isnan(vmax):
         plt.imshow(d1, interpolation="lanczos", origin='lower', extent=[-Hr, Hr, -Lr, Lr], aspect='auto')
     else:
@@ -942,7 +1328,15 @@ def SSSFGraph_helper(d1, Hr, Lr, vmin, vmax):
     plt.colorbar()
 
 def SSSFGraphHKK(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
+    """Plot SSSF in the HKK (or HH-KnK) plane with BZ annotations.
 
+    Args:
+        d1: 2-D SSSF data array.
+        filename: Output filename (without extension).
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        vmin, vmax: Colour limits (NaN for auto).
+    """
     SSSFGraph_helper(d1, Hr, Lr, vmin, vmax)
 
     Gamms = np.array([[0,0],[1,1],[1,-1],[-1,1],[-1,-1],[2,0],[-2,0],[0,2],[0,-2],[2,2],[-2,2],[2,-2],[-2,-2]])
@@ -959,7 +1353,6 @@ def SSSFGraphHKK(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
 
 
     Boundary = np.array([[0.75, -0.25],[0.25,-0.75],[-0.25,-0.75],[-0.75,-0.25],[-0.75,0.25],[-0.25,0.75],[0.25,0.75],[0.75,0.25]])
-    # Boundary = np.array([[1,0],[0,1],[-1,0],[0,-1]])
     plt.scatter(Gamms[0,0],Gamms[0,1],zorder=6)
     plt.scatter(Xs[:,0], Xs[:,1],zorder=6)
     plt.scatter(Ks[:,0], Ks[:,1],zorder=6)
@@ -972,11 +1365,19 @@ def SSSFGraphHKK(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
     plt.xlabel(r'$(H,H,0)$')
     plt.xlim([-Hr, Hr])
     plt.ylim([-Lr, Lr])
-    # plt.show()
     plt.savefig(filename + ".pdf")
     plt.clf()
 
 def SSSFGraphHHL(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
+    """Plot SSSF in the HHL plane with BZ annotations.
+
+    Args:
+        d1: 2-D SSSF data array.
+        filename: Output filename (without extension).
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        vmin, vmax: Colour limits (NaN for auto).
+    """
     SSSFGraph_helper(d1, Hr, Lr, vmin, vmax)
 
     Gamms = np.array([[0,0],[1,1],[-1,1],[1,-1],[-1,-1],[2,0],[0,2],[-2,0],[0,-2],[2,2],[-2,2],[2,-2],[-2,-2]])
@@ -1007,10 +1408,19 @@ def SSSFGraphHHL(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
     plt.xlabel(r'$(H,-H,0)$')
     plt.xlim([-Hr, Hr])
     plt.ylim([-Lr, Lr])
-    # plt.show()
     plt.savefig(filename + ".pdf")
     plt.clf()
+
 def SSSFGraphHK0(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
+    """Plot SSSF in the HK0 plane with BZ annotations.
+
+    Args:
+        d1: 2-D SSSF data array.
+        filename: Output filename (without extension).
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        vmin, vmax: Colour limits (NaN for auto).
+    """
     SSSFGraph_helper(d1, Hr, Lr, vmin, vmax)
 
     # High symmetry points for HK0 plane
@@ -1034,6 +1444,15 @@ def SSSFGraphHK0(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
 
 
 def SSSFGraphHH2K(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
+    """Plot SSSF in the HH2K plane with BZ annotations.
+
+    Args:
+        d1: 2-D SSSF data array.
+        filename: Output filename (without extension).
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        vmin, vmax: Colour limits (NaN for auto).
+    """
     SSSFGraph_helper(d1, Hr, Lr, vmin, vmax)
     
     # BZ boundary for HH2K plane (similar to HHL but stretched)
@@ -1051,6 +1470,15 @@ def SSSFGraphHH2K(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
     plt.clf()
 
 def SSSFGraphHnHL(d1, filename, Hr, Lr, vmin=np.nan, vmax=np.nan):
+    """Plot SSSF in the H(-H)L plane with BZ annotations.
+
+    Args:
+        d1: 2-D SSSF data array.
+        filename: Output filename (without extension).
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        vmin, vmax: Colour limits (NaN for auto).
+    """
     SSSFGraph_helper(d1, Hr, Lr, vmin, vmax)
     
     # BZ boundary for HnHL plane (same as HHL plane)
@@ -1086,6 +1514,17 @@ HKL_GRAPH_FUNCS.update({
 # region SSSF DSSF Admin
 
 def SSSF_Ks(K, Jxx, Jyy, Jzz, h, n, flux, BZres, filename):
+    """Compute SSSF at user-supplied K-points and save results.
+
+    Args:
+        K: Array of q-points, shape (nQ, 3).
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
 
@@ -1121,6 +1560,20 @@ def SSSF_Ks(K, Jxx, Jyy, Jzz, h, n, flux, BZres, filename):
         np.savetxt(f8 + '.txt', d8)
 
 def pedantic_SSSF_graph_helper(graphMethod, d1, f1, Hr, Lr, dir):
+    """Helper for sublattice-resolved SSSF plotting.
+
+    Saves and plots each of the 16 sublattice components, plus
+    direction-dependent polarised/unpolarised/kagome/triangular
+    groupings.
+
+    Args:
+        graphMethod: Plotting function (e.g. SSSFGraphHHL).
+        d1: Data array, shape (nKx, nKy, 4, 4).
+        f1: Output directory/filename prefix.
+        Hr: Horizontal extent (±Hr).
+        Lr: Vertical extent (±Lr).
+        dir: Field direction vector (determines grouping).
+    """
     for i in range(4):
         for j in range(4):
             tempF = f1+str(i)+str(j)
@@ -1158,6 +1611,23 @@ def pedantic_SSSF_graph_helper(graphMethod, d1, f1, Hr, Lr, dir):
         graphMethod(gcorre, f1+"polar_unpolar", Hr, Lr)
 
 def SSSF_pedantic(nK, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, hkl, *args, K=0, Hr=2.5, Lr=2.5, g=0, theta=0):
+    """Full pipeline: solve mean field, compute sublattice-resolved SSSF, save & plot.
+
+    Args:
+        nK: Number of grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Magnetic field magnitude.
+        n: Field direction unit vector.
+        flux: Gauge flux configuration.
+        BZres: Brillouin-zone resolution for the solver.
+        filename: Output directory.
+        hkl: Scattering plane string.
+        *args: Extra arguments forwarded to piFluxSolver.
+        K: Offset for the third coordinate (default 0).
+        Hr, Lr: Horizontal/vertical plot extents.
+        g: Unused (reserved).
+        theta: Rotation angle parameter.
+    """
     pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, *args, BZres=BZres, h=h, n=n, flux=flux, theta=theta)
     py0s.solvemeanfield()
@@ -1222,6 +1692,21 @@ def SSSF_pedantic(nK, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, hkl, *args, K=
         pedantic_SSSF_graph_helper(graph_func, d4, f4, Hr, Lr, n)
 
 def SSSF_BZ(nK, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, theta):
+    """Compute SSSF on the solver's own BZ mesh and integrate.
+
+    Unlike SSSF_pedantic, this uses pyp0.pts directly rather than a
+    user-defined HKL grid and sums over all q to yield scalar S values.
+
+    Args:
+        nK: (unused, kept for API compatibility).
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Magnetic field magnitude.
+        n: Field direction unit vector.
+        flux: Gauge flux configuration.
+        BZres: Brillouin-zone resolution.
+        filename: Output directory.
+        theta: Rotation angle parameter.
+    """
     pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux, theta=theta)
     py0s.solvemeanfield()
@@ -1242,19 +1727,33 @@ def SSSF_BZ(nK, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, theta):
         pathlib.Path(f3).mkdir(parents=True, exist_ok=True)
         pathlib.Path(f4).mkdir(parents=True, exist_ok=True)
 
-        # d1 = d1.reshape((nK, nK, 4, 4))
-        # d2 = d2.reshape((nK, nK, 4, 4))
-        # d3 = d3.reshape((nK, nK, 4, 4))
-        # d4 = d4.reshape((nK, nK, 4, 4))
-        # d5 = d5.reshape((nK, nK))
-        # d6 = d6.reshape((nK, nK))
-
         Szz = contract('ajk, a->', d1, py0s.weights)
         Sxx = contract('ajk, a->', d3, py0s.weights)
         Q_sum = contract('a->', py0s.weights)
         np.savetxt(filename+'/S' + '.txt', np.array([Szz, Sxx])/Q_sum)    
 
 def SSSF_q_omega_beta(beta, nK, nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, hkl, *args, K=0, Hr=2.5, Lr=2.5, g=0, theta=0):
+    """Finite-temperature DSSF on a 2-D q-grid, integrated over sublattices.
+
+    Solves mean field, computes the pedantic DSSF at finite *beta* on the
+    specified HKL scattering plane, traces over sublattices, and saves.
+
+    Args:
+        beta: Inverse temperature.
+        nK: Grid points per axis.
+        nE: Number of energy grid points.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        hkl: Scattering plane string.
+        K: Third-coordinate offset (default 0).
+        Hr, Lr: Plot extents.
+        g: Unused.
+        theta: Rotation angle.
+    """
     pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, *args, BZres=BZres, h=h, n=n, flux=flux, theta=theta)
     py0s.solvemeanfield()
@@ -1271,8 +1770,6 @@ def SSSF_q_omega_beta(beta, nK, nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, 
     size = comm.Get_size()
     rank = comm.Get_rank()
 
-    # emin, emax = np.min(py0s.graph_loweredge(False)), np.max(py0s.graph_upperedge(False))
-    # e = np.linspace(max(emin *0.95, 0), emax *1.02, nE)
     e = np.linspace(0, 10, nE)
     tol = 1/nE*4
     if not MPI.Is_initialized():
@@ -1301,6 +1798,21 @@ def SSSF_q_omega_beta(beta, nK, nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, 
 
 
 def SSSF_q_omega_at_K(K, Jxx, Jyy, Jzz, h, n, flux, BZres, theta):
+    """Compute SSSF at specific K-points and return with MFE.
+
+    Args:
+        K: Array of q-points, shape (nQ, 3).
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        theta: Rotation angle.
+
+    Returns:
+        Tuple (Szz, Szzglobal, Sxx, Sxxglobal, MFE) where each S is
+        a 1-D array over q-points and MFE is the mean-field energy.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux, theta=theta)
     py0s.solvemeanfield()
     if not MPI.Is_initialized():
@@ -1316,12 +1828,25 @@ def SSSF_q_omega_at_K(K, Jxx, Jyy, Jzz, h, n, flux, BZres, theta):
 
 
 def DSSF_q_omega_beta_at_K(beta, K, nE, Jxx, Jyy, Jzz, h, n, flux, BZres, theta):
+    """Compute finite-temperature DSSF at specific K-points.
+
+    Args:
+        beta: Inverse temperature.
+        K: Array of q-points, shape (nQ, 3).
+        nE: Number of energy grid points.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        theta: Rotation angle.
+
+    Returns:
+        (Szz, Szzglobal, Sxx, Sxxglobal): Each shape (nQ, nE).
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux, theta=theta)
     py0s.solvemeanfield()
 
-
-    # emin, emax = np.min(py0s.graph_loweredge(False)), np.max(py0s.graph_upperedge(False))
-    # e = np.linspace(max(emin *0.95, 0), emax *1.02, nE)
     e = np.linspace(0, 20, nE)
     tol = 1/nE*4
     if not MPI.Is_initialized():
@@ -1337,6 +1862,20 @@ def DSSF_q_omega_beta_at_K(beta, K, nE, Jxx, Jyy, Jzz, h, n, flux, BZres, theta)
 
 
 def SSSF(nK, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, hkl, K=0, Hr=2.5, Lr=2.5):
+    """Full SSSF pipeline: solve, compute, save, and plot.
+
+    Args:
+        nK: Grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        hkl: Scattering plane string.
+        K: Third-coordinate offset (default 0).
+        Hr, Lr: Plot extents.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
     H = np.linspace(-Hr, Hr, nK)
@@ -1386,6 +1925,23 @@ def SSSF(nK, Jxx, Jyy, Jzz, h, n, flux, BZres, filename, hkl, K=0, Hr=2.5, Lr=2.
 
 
 def SSSF_HHL_KK_integrated(nK, Jxx, Jyy, Jzz, h, n, flux, Lmin, Lmax, Ln, BZres, filename, Hr=2.5, Lr=2.5):
+    """SSSF in the HHL plane integrated over the out-of-plane K direction.
+
+    Uses Gauss quadrature to integrate over K ∈ [Lmin, Lmax] with Ln
+    nodes, projecting the 3-D structure factor onto the HHL plane.
+
+    Args:
+        nK: Grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        Lmin, Lmax: Integration bounds for the out-of-plane direction.
+        Ln: Number of Gauss quadrature nodes.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        Hr, Lr: Plot extents.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
     H = np.linspace(-Hr, Hr, nK)
@@ -1446,6 +2002,23 @@ def SSSF_HHL_KK_integrated(nK, Jxx, Jyy, Jzz, h, n, flux, Lmin, Lmax, Ln, BZres,
         SSSFGraphHHL(d6, f6, Hr, Lr)
 
 def SSSF_HHKnK_L_integrated(nK, Jxx, Jyy, Jzz, h, n, flux, Lmin, Lmax, Ln, BZres, filename, Hr=2.5, Lr=2.5):
+    """SSSF in the HHKnK plane integrated over the out-of-plane L direction.
+
+    Uses Gauss quadrature to integrate over L ∈ [Lmin, Lmax] with Ln
+    nodes, projecting the 3-D structure factor onto the HH(K-nK) plane.
+
+    Args:
+        nK: Grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        Lmin, Lmax: Integration bounds for the L direction.
+        Ln: Number of Gauss quadrature nodes.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        Hr, Lr: Plot extents.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
     H = np.linspace(-Hr, Hr, nK)
@@ -1506,7 +2079,23 @@ def SSSF_HHKnK_L_integrated(nK, Jxx, Jyy, Jzz, h, n, flux, Lmin, Lmax, Ln, BZres
         SSSFGraphHKK(d6, f6, Hr, Lr)
 
 def SSSF_HK0_L_integrated(nK, Jxx, Jyy, Jzz, h, n, flux, Lmin, Lmax, Ln, BZres, filename, Hr=2.5, Lr=2.5):
+    """SSSF in the HK0 plane integrated over the out-of-plane L direction.
 
+    Uses Gauss quadrature to integrate over L ∈ [Lmin, Lmax] with Ln
+    nodes, projecting the 3-D structure factor onto the HK0 plane.
+
+    Args:
+        nK: Grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        Lmin, Lmax: Integration bounds for the L direction.
+        Ln: Number of Gauss quadrature nodes.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        Hr, Lr: Plot extents.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
     H = np.linspace(-Hr, Hr, nK)
@@ -1566,6 +2155,19 @@ def SSSF_HK0_L_integrated(nK, Jxx, Jyy, Jzz, h, n, flux, Lmin, Lmax, Ln, BZres, 
         SSSFGraphHK0(d5, f5, Hr, Lr)
         SSSFGraphHK0(d6, f6, Hr, Lr)
 def DSSF(nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename):
+    """Full DSSF pipeline along the standard high-symmetry k-path.
+
+    Solves mean field, computes the DSSF via MPI, saves data and plots.
+
+    Args:
+        nE: Number of energy (frequency) grid points.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
     kk = np.concatenate((GammaX, XW, WK, KGamma, GammaL, LU, UW1, W1X1, X1Gamma))
@@ -1605,6 +2207,19 @@ def DSSF(nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename):
 
 
 def TwoSpinonDOS(emin, emax, nE, Jpm, h, n, flux, BZres, filename, Jpmpm=0):
+    """Compute and plot the two-spinon density of states.
+
+    Args:
+        emin, emax: Energy range bounds.
+        nE: Number of energy points.
+        Jpm: Transverse exchange (scalar or array for scan).
+        h: Field magnitudes (scalar or array for scan).
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        Jpmpm: Bond-dependent exchange (default 0).
+    """
     e = np.linspace(emin, emax, nE)
     tol = (emax-emin)/nE*4
     if not MPI.Is_initialized():
@@ -1627,6 +2242,14 @@ def TwoSpinonDOS(emin, emax, nE, Jpm, h, n, flux, BZres, filename, Jpmpm=0):
             DSSFgraph(d1.T, f1, X, Y)
 
 def TwoSpinonDOS_111(nH, BZres, filename, Jpmpm=0):
+    """Two-spinon DOS for Jpm=−0.1 scanning h along [111].
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+        Jpmpm: Bond-dependent exchange (default 0).
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     E = np.linspace(0.2, 0.9, 200)
@@ -1648,8 +2271,15 @@ def TwoSpinonDOS_111(nH, BZres, filename, Jpmpm=0):
         plt.xlabel(r'$h/J_{yy}$')
         plt.savefig(filename)
         plt.clf()
-        # DSSFgraph(d1.T, f1, X, Y)
+
 def TwoSpinonDOS_001(nH, BZres, filename):
+    """Two-spinon DOS for Jpm=−0.03 scanning h along [001].
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     E = np.linspace(0.3, 0.8, 200)
@@ -1672,6 +2302,13 @@ def TwoSpinonDOS_001(nH, BZres, filename):
         plt.savefig(filename)
         plt.clf()
 def TwoSpinonDOS_110(nH, BZres, filename):
+    """Two-spinon DOS for Jpm=−0.03 scanning h along [110].
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     E = np.linspace(0.22, 0.8, 200)
@@ -1696,6 +2333,13 @@ def TwoSpinonDOS_110(nH, BZres, filename):
 
 
 def TwoSpinonDOS_111_a(nH, BZres, filename):
+    """Two-spinon DOS for Jpm=0.03 scanning h along [111] (variant a).
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     start = 0.25
@@ -1719,8 +2363,15 @@ def TwoSpinonDOS_111_a(nH, BZres, filename):
         plt.xlabel(r'$h/J_{yy}$')
         plt.savefig(filename)
         plt.clf()
-        # DSSFgraph(d1.T, f1, X, Y)
+
 def TwoSpinonDOS_001_a(nH, BZres, filename):
+    """Two-spinon DOS for Jpm=−0.3 scanning h along [001].
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     E = np.linspace(0, 1.5, 200)
@@ -1743,6 +2394,13 @@ def TwoSpinonDOS_001_a(nH, BZres, filename):
         plt.savefig(filename)
         plt.clf()
 def TwoSpinonDOS_110_a(nH, BZres, filename):
+    """Two-spinon DOS for Jpm=−0.3 scanning h along [110].
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     E = np.linspace(0, 1.5, 200)
@@ -1766,6 +2424,13 @@ def TwoSpinonDOS_110_a(nH, BZres, filename):
         plt.clf()
 
 def TwoSpinonDOS_111_b(nH, BZres, filename):
+    """Two-spinon DOS for Jpm=0.03 scanning h along [111] (variant b).
+
+    Args:
+        nH: Number of field values.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     if not MPI.Is_initialized():
         MPI.Init()
     E = np.linspace(0, 1, 200)
@@ -1787,8 +2452,25 @@ def TwoSpinonDOS_111_b(nH, BZres, filename):
         plt.xlabel(r'$h/J_{yy}$')
         plt.savefig(filename)
         plt.clf()
-        # DSSFgraph(d1.T, f1, X, Y)
+
 def pedantic_DSSF_graph_helper(graphMethod, d1, f1, Hr, Lr, dir, lowedge, upedge, dmax):
+    """Helper for sublattice-resolved DSSF plotting.
+
+    Saves and plots each 4×4 sublattice component, then groups them
+    by polarised/unpolarised or kagome/triangular depending on field
+    direction.
+
+    Args:
+        graphMethod: Plotting function (e.g. DSSFgraph_pedantic).
+        d1: Data array, shape (nQ, nOmega, 4, 4).
+        f1: Output directory/filename prefix.
+        Hr: k-path coordinate array.
+        Lr: Energy array.
+        dir: Field direction vector.
+        lowedge: Lower continuum edge.
+        upedge: Upper continuum edge.
+        dmax: Maximum value for normalisation.
+    """
     for i in range(4):
         for j in range(4):
             tempF = f1+str(i)+str(j)
@@ -1826,6 +2508,22 @@ def pedantic_DSSF_graph_helper(graphMethod, d1, f1, Hr, Lr, dir, lowedge, upedge
         graphMethod(gcorre/dmax, f1+"polar_unpolar", Hr, Lr, lowedge, upedge)
 
 def DSSF_pedantic(nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename,theta=0,beta=0):
+    """Full sublattice-resolved DSSF pipeline along the standard k-path.
+
+    Solves mean field, computes sublattice-resolved DSSF via MPI,
+    saves data and generates pedantic plots with BZ boundaries.
+
+    Args:
+        nE: Number of energy grid points.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output directory.
+        theta: Rotation angle (default 0).
+        beta: Inverse temperature (default 0).
+    """
     pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux,theta=theta)
     py0s.solvemeanfield()
@@ -1842,7 +2540,6 @@ def DSSF_pedantic(nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename,theta=0,beta=0)
     rank = comm.Get_rank()
 
     d1, d2, d3, d4 = graph_DSSF_pedantic(py0s, e, kk, tol, rank, size, beta)
-    # d1= graph_DSSF_pedantic(py0s, e, kk, tol, rank, size)
 
     if rank == 0:
         pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
@@ -1879,6 +2576,23 @@ def DSSF_pedantic(nE, Jxx, Jyy, Jzz, h, n, flux, BZres, filename,theta=0,beta=0)
         pedantic_DSSF_graph_helper(DSSFgraph_pedantic, d3, f4, kline, e, n, lowedge, upedge, np.max(Sxxglobal))
 
 def DSSF_pedantic_custom_Ks(nE, kk, Jxx, Jyy, Jzz, h, n, flux, BZres, filename,theta=0,beta=0):
+    """DSSF pipeline with a user-supplied k-path.
+
+    Like DSSF_pedantic but uses the custom *kk* array instead of the
+    standard Γ-X-W-K-Γ-L-U-W′-X′-Γ path.
+
+    Args:
+        nE: Number of energy grid points.
+        kk: Custom k-path array, shape (nQ, 3).
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Field magnitude.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output directory.
+        theta: Rotation angle (default 0).
+        beta: Inverse temperature (default 0).
+    """
     pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, flux=flux,theta=theta)
     py0s.solvemeanfield()
@@ -1923,13 +2637,16 @@ def DSSF_pedantic_custom_Ks(nE, kk, Jxx, Jyy, Jzz, h, n, flux, BZres, filename,t
         DSSFgraph(np.abs(Sxxglobal/np.max(Sxxglobal)), filename+"/Sxxglobal", kline, e)
 
 
-        # pedantic_DSSF_graph_helper(DSSFgraph_pedantic, d1, f1, kline, e, n, lowedge, upedge, np.max(Szz))
-        # pedantic_DSSF_graph_helper(DSSFgraph_pedantic, d2, f2, kline, e, n, lowedge, upedge, np.max(Szzglobal))
-        # pedantic_DSSF_graph_helper(DSSFgraph_pedantic, d3, f3, kline, e, n, lowedge, upedge, np.max(Sxx))
-        # pedantic_DSSF_graph_helper(DSSFgraph_pedantic, d3, f4, kline, e, n, lowedge, upedge, np.max(Sxxglobal))
-
-
 def samplegraph(nK, filenames):
+    """Sample comparison plot loading SSSF data from multiple files.
+
+    Displays local, global, and NSF channels side-by-side for each
+    filename in the list.
+
+    Args:
+        nK: Grid resolution (used to build meshgrid).
+        filenames: List of filename stems under ``Files/``.
+    """
     fig, axs = plt.subplots(3, len(filenames))
 
     H = np.linspace(-2.5, 2.5, nK)
@@ -1950,6 +2667,18 @@ def samplegraph(nK, filenames):
     plt.show()
 
 def SSSF_line(nK, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirname):
+    """Compute SSSF over a magnetic-field scan.
+
+    Args:
+        nK: Grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        hmin, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction unit vector.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        dirname: Output root directory.
+    """
     hs = np.linspace(hmin, hmax, nH)
     dirString = ""
     scatplane = ""
@@ -1968,6 +2697,21 @@ def SSSF_line(nK, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirname):
         SSSF(nK, Jxx, Jyy, Jzz, hs[i], n, flux, BZres, filename, scatplane)
 
 def SSSF_line_pedantic(nK, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirname, scatplane, K=0, Hr=2.5, Lr=2.5):
+    """Sublattice-resolved SSSF over a magnetic-field scan.
+
+    Args:
+        nK: Grid points per axis.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        hmin, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        dirname: Output root directory.
+        scatplane: HKL scattering plane string.
+        K: Third-coordinate offset.
+        Hr, Lr: Plot extents.
+    """
     hs = np.linspace(hmin, hmax, nH)
     dirString = ""
     if (n==np.array([0,0,1])).all():
@@ -1982,6 +2726,18 @@ def SSSF_line_pedantic(nK, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirnam
         SSSF_pedantic(nK, Jxx, Jyy, Jzz, hs[i], n, flux, BZres, filename, scatplane, K=K, Hr=Hr, Lr=Lr)
 
 def DSSF_line(nE, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirname):
+    """Compute DSSF over a magnetic-field scan.
+
+    Args:
+        nE: Number of energy points.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        hmin, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        dirname: Output root directory.
+    """
     hs = np.linspace(hmin, hmax, nH)
     dirString = ""
     if (n==np.array([0,0,1])).all():
@@ -1995,6 +2751,18 @@ def DSSF_line(nE, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirname):
         pathlib.Path(filename).mkdir(parents=True, exist_ok=True)
         DSSF(nE, Jxx, Jyy, Jzz, hs[i], n, flux, BZres, filename)
 def DSSF_line_pedantic(nE, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirname):
+    """Sublattice-resolved DSSF over a magnetic-field scan.
+
+    Args:
+        nE: Number of energy points.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        hmin, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        dirname: Output root directory.
+    """
     hs = np.linspace(hmin, hmax, nH)
     dirString = ""
     if (n==np.array([0,0,1])).all():
@@ -2012,13 +2780,23 @@ def DSSF_line_pedantic(nE, Jxx, Jyy, Jzz, hmin, hmax, nH, n, flux, BZres, dirnam
 
 # region two spinon continuum
 def TWOSPINCON(nK, h, n, Jxx, Jyy, Jzz, flux, BZres, filename):
+    """Compute two-spinon continuum edges on an HnHL grid.
+
+    Calculates the lower and upper two-spinon continuum boundaries
+    using MPI parallelism and saves/plots the results.
+
+    Args:
+        nK: Grid points per axis.
+        h: Field magnitude.
+        n: Field direction.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        filename: Output prefix.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
-
-    # if Jpm >= 0:
-    #     py0s = py0.zeroFluxSolver(Jpm, BZres=BZres, h=h, n=n, kappa=1)
-    # else:
 
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, kappa=2, flux=flux)
     py0s.solvemeanfield()
@@ -2054,21 +2832,28 @@ def TWOSPINCON(nK, h, n, Jxx, Jyy, Jzz, flux, BZres, filename):
         upperedge = upperedge.reshape((nK, nK))
         np.savetxt(f1 + '.txt', loweredge)
         np.savetxt(f2 + '.txt', upperedge)
-        # d1 = np.loadtxt(f1+'.txt')
-        # d2 = np.loadtxt(f2 + '.txt')
         TWOSPINONGRAPH(A, B, loweredge, f1)
         TWOSPINONGRAPH(A, B, upperedge, f2)
-
 
 
 def TWOSPINCON_general(nK, h, n, Jxx, Jyy, Jzz, BZres, flux, filename):
+    """General two-spinon continuum edge computation.
+
+    Same as TWOSPINCON but with a different argument order for
+    convenience.  Results are saved under ``Files/``.
+
+    Args:
+        nK: Grid points per axis.
+        h: Field magnitude.
+        n: Field direction.
+        Jxx, Jyy, Jzz: Exchange couplings.
+        BZres: BZ resolution.
+        flux: Gauge flux configuration.
+        filename: Output prefix.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
-
-    # if Jpm >= 0:
-    #     py0s = py0.zeroFluxSolver(Jpm, BZres=BZres, h=h, n=n, kappa=1)
-    # else:
 
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, BZres=BZres, h=h, n=n, kappa=2, flux=flux)
     py0s.solvemeanfield()
@@ -2104,14 +2889,20 @@ def TWOSPINCON_general(nK, h, n, Jxx, Jyy, Jzz, BZres, flux, filename):
         upperedge = upperedge.reshape((nK, nK))
         np.savetxt(f1 + '.txt', loweredge)
         np.savetxt(f2 + '.txt', upperedge)
-        # d1 = np.loadtxt(f1+'.txt')
-        # d2 = np.loadtxt(f2 + '.txt')
         TWOSPINONGRAPH(A, B, loweredge, f1)
         TWOSPINONGRAPH(A, B, upperedge, f2)
 
 
-
 def TWOSPINONGRAPH(A, B, d1, filename):
+    """Plot two-spinon continuum edge as 3-D surface and flat mesh.
+
+    Saves both a 3-D surface plot and a flat pcolormesh to PNG files.
+
+    Args:
+        A, B: Meshgrid arrays for the two HKL axes.
+        d1: 2-D data array (continuum edge values).
+        filename: Output filename (without extension).
+    """
     fig = plt.figure(figsize=(10, 8))
     ax = plt.axes(projection='3d')
     ax.plot_surface(A, B, d1, cmap=cm.coolwarm)
@@ -2123,11 +2914,4 @@ def TWOSPINONGRAPH(A, B, d1, filename):
 # endregion
 
 # endregion
-
-
-
-
-
-
-
 

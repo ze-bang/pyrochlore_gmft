@@ -1,5 +1,19 @@
+"""Phase diagram computation module for pyrochlore lattice GMFT.
+
+Scans over (Jpm, h) or (Jxx, Jzz) parameter spaces to determine the
+ground-state gauge sector (0-flux, π-flux, mixed-flux) and condensation
+status at each point.  Heavy 2-D parameter grids are distributed across
+MPI ranks using a scatter–gather pattern.  Supports:
+
+- **Jpm–h phase diagrams** for [110], [111], and [001] field directions,
+  comparing multiple gauge-flux ansätze.
+- **Jxx–Jzz (XYZ) phase diagrams** at zero or finite field, with optional
+  symmetrised triangular grids.
+- **Exclusive-boson** variants of each scan (hard-core constraint).
+- **SLURM job-array** result parsing for large-scale cluster calculations.
+- **netCDF4** output for rich parameter-sweep metadata.
+"""
 import matplotlib.pyplot as plt
-# import netCDF4
 import numpy as np
 import warnings
 from core.misc_helper import *
@@ -9,6 +23,17 @@ from mpi4py import MPI
 import os
 
 def generaldispersion(Jxx, Jyy, Jzz, h, n, kappa, graphres, BZres, flux):
+    """Solve and plot the spinon dispersion for arbitrary couplings.
+
+    Args:
+        Jxx, Jyy, Jzz: Exchange couplings.
+        h: Magnetic field magnitude.
+        n: Field direction unit vector.
+        kappa: Constraint parameter.
+        graphres: Graph resolution (number of k-path points).
+        BZres: Brillouin-zone integration resolution.
+        flux: Gauge flux configuration, array of length 4.
+    """
     py0s = pycon.piFluxSolver(Jxx, Jyy, Jzz, kappa=kappa, graphres=graphres, BZres=BZres, h=h, n=n, flux=flux)
     py0s.solvemeanfield()
     py0s.graph(False)
@@ -16,6 +41,14 @@ def generaldispersion(Jxx, Jyy, Jzz, h, n, kappa, graphres, BZres, flux):
 
 
 def graphPhase(filename):
+    """Plot phase diagram from a saved text file.
+
+    Reads a 2-D phase array, mirrors it to cover both positive and
+    negative kappa, and draws a filled contour plot.
+
+    Args:
+        filename: Path to the phase data text file.
+    """
     phases = np.loadtxt(filename, delimiter=' ').T
 
     tempc = np.copy(phases[:phases.shape[0]-1, :])
@@ -28,9 +61,6 @@ def graphPhase(filename):
             else:
                 tempc[i][j] = -tempc[i][j]
 
-    # print(phases)
-    # print(tempc)
-
     bigphase = np.concatenate((phases, tempc), axis=0)
 
 
@@ -42,16 +72,20 @@ def graphPhase(filename):
 
     X,Y=np.meshgrid(JP, bigkappa)
 
-    # plt.imshow(bigphase, cmap='gray', vmin=-3, vmax=3, interpolation='bilinear', extent=[-0.1, 0.1, -1, 1], aspect='auto')
-
     plt.contourf(X, Y, bigphase)
     plt.xlabel(r'$J_\pm/J_{zz}$')
     plt.ylabel(r'$(\kappa-1)/(\kappa+1)$')
-    # plt.show()
 
 
 def graphMagPhase(JP, h, phases, filename):
+    """Plot Jpm-h phase diagram as a colour mesh.
 
+    Args:
+        JP: Array of Jpm values.
+        h: Array of field values.
+        phases: 2-D phase index array.
+        filename: Output filename (without extension).
+    """
     X,Y = np.meshgrid(JP, h)
 
     plt.pcolormesh(X, Y, phases.T, vmin = 0, vmax = 16)
@@ -61,16 +95,15 @@ def graphMagPhase(JP, h, phases, filename):
     plt.savefig(filename +'.png')
     plt.clf()
 
-    # plt.contourf(X, Y, phases.T, levels=[0, 0.05,10000], colors=['#43AC63', '#B5E8C4'])
-    # # plt.colorbar()
-    #
-    # plt.xlabel(r'$J_\pm/J_{y}$')
-    # plt.ylabel(r'$h/J_{y}$')
-    # plt.savefig(filename+'_split.png')
-    # plt.clf()
-
 def graphColorMesh(JP, h, phases, filename):
+    """Plot a 2-D scalar field as a colour mesh with colour bar.
 
+    Args:
+        JP: Array of horizontal-axis values.
+        h: Array of vertical-axis values.
+        phases: 2-D data array.
+        filename: Output filename (without extension).
+    """
     X,Y = np.meshgrid(JP, h)
 
     plt.pcolormesh(X, Y, phases.T)
@@ -84,6 +117,19 @@ def graphColorMesh(JP, h, phases, filename):
 #region NETCDF4 file parsing
 
 def plotLinefromnetCDF(field_direction, outfile, directory="Nia_Full_Scan/", Jpm=None, h=None, diff=False):
+    """Plot mean-field energy lines from netCDF4 data files.
+
+    Dispatches to direction-specific plot functions (plotLine110/111/100)
+    based on the field direction.
+
+    Args:
+        field_direction: Field direction vector (h110, h111, or h001).
+        outfile: Output filename for the saved plot.
+        directory: Directory containing the netCDF4 files.
+        Jpm: If set, plot vs h at fixed Jpm.
+        h: If set, plot vs Jpm at fixed h.
+        diff: If True, plot energy differences relative to 0-flux.
+    """
     if Jpm == None and h == None:
         return -1
     if (field_direction == h110).all():
@@ -96,13 +142,25 @@ def plotLinefromnetCDF(field_direction, outfile, directory="Nia_Full_Scan/", Jpm
     plt.clf()
 
 def readLineMFEJP(filename, dex):
+    """Read a line of MFE data at fixed Jpm index from a netCDF4 file."""
     A = netCDF4.Dataset(filename)
     return A.variables['MFE'][dex,:]
 
 def readLineMFEh(filename, dex):
+    """Read a line of MFE data at fixed h index from a netCDF4 file."""
     A = netCDF4.Dataset(filename)
     return A.variables['MFE'][:,dex]
 def plotLine110(directory,Jpm=None, h=None,diff=False):
+    """Plot MFE lines for [110] direction from netCDF4 data.
+
+    Compares 0-flux, π-flux, ππ00, and 00ππ ans\"atze.
+
+    Args:
+        directory: Directory containing netCDF4 files.
+        Jpm: If set, plot vs h at fixed Jpm.
+        h: If set, plot vs Jpm at fixed h.
+        diff: If True, show energy differences relative to 0-flux.
+    """
     if Jpm == None and h == None:
         return -1
     directString = "110_"
@@ -144,6 +202,16 @@ def plotLine110(directory,Jpm=None, h=None,diff=False):
                 plt.plot(-JPf/2, MFEs[i])
             plt.legend(["0 flux", r"$\pi$ flux", r"$\pi\pi 0 0$", r"$ 00\pi\pi $"])
 def plotLine111(directory,Jpm=None, h=None,diff=False):
+    """Plot MFE lines for [111] direction from netCDF4 data.
+
+    Compares 0-flux and π-flux ans\"atze.
+
+    Args:
+        directory: Directory containing netCDF4 files.
+        Jpm: If set, plot vs h at fixed Jpm.
+        h: If set, plot vs Jpm at fixed h.
+        diff: If True, show energy differences relative to 0-flux.
+    """
     if Jpm == None and h == None:
         return -1
     directString = "111_"
@@ -180,6 +248,16 @@ def plotLine111(directory,Jpm=None, h=None,diff=False):
                 plt.plot(-JPf/2, MFEs[i])
             plt.legend(["0 flux", r"$\pi$ flux"])
 def plotLine100(directory,Jpm=None, h=None,diff=False):
+    """Plot MFE lines for [001] direction from netCDF4 data.
+
+    Compares 0-flux, π-flux, 0ππ0, and π00π ans\"atze.
+
+    Args:
+        directory: Directory containing netCDF4 files.
+        Jpm: If set, plot vs h at fixed Jpm.
+        h: If set, plot vs Jpm at fixed h.
+        diff: If True, show energy differences relative to 0-flux.
+    """
     if Jpm == None and h == None:
         return -1
     directString = "100_"
@@ -227,6 +305,23 @@ def plotLine100(directory,Jpm=None, h=None,diff=False):
 #region Phase for Magnetic Field
 
 def findPhaseMag110(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False, Jpmpm=0):
+    """MPI-parallel Jpm-h phase diagram for [110] field direction.
+
+    Compares 0-flux, π-flux, πzzπ, and zππz ans\"atze at each
+    (Jpm, h) grid point and records the ground-state sector.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction unit vector.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: If True, use Jxx-dominant coupling convention.
+        Jpmpm: Bond-dependent exchange (default 0).
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -247,21 +342,18 @@ def findPhaseMag110(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
     sendtemp2 = np.zeros(currsizeK, dtype=np.float64)
     sendtemp3 = np.zeros(currsizeK, dtype=np.float64)
     sendtemp4 = np.zeros(currsizeK, dtype=np.float64)
-    # sendtemp5 = np.zeros(currsizeK, dtype='U48')
 
 
     rectemp = None
     rectemp2 = None
     rectemp3 = None
     rectemp4 = None
-    # rectemp5 = None
 
     if rank == 0:
         rectemp = np.zeros(le, dtype=np.float64)
         rectemp2 = np.zeros(le, dtype=np.float64)
         rectemp3 = np.zeros(le, dtype=np.float64)
         rectemp4 = np.zeros(le, dtype=np.float64)
-        # rectemp5 = np.zeros(le, dtype='U48')
 
     for i in range(currsizeK):
         if Jxx == True:
@@ -286,19 +378,16 @@ def findPhaseMag110(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
 
         GS = np.array([py0s.MFE(), pyps.MFE(), pyp0.MFE(),pyzp.MFE()])
         a = np.argmin(GS)
-        # print(GS, a)
         if a == 0:
             sendtemp[i] = py0s.condensed
             sendtemp2[i] = GS[a]
             sendtemp3[i] = py0s.lams[0]
             sendtemp4[i] = py0s.magnetization()
-            # sendtemp5[i] = np.array2string(py0s.qmin)
         elif a == 1:
             sendtemp[i] = pyps.condensed + 5
             sendtemp2[i] = GS[a]
             sendtemp3[i] = pyps.lams[0]
             sendtemp4[i] = pyps.magnetization()
-            # sendtemp5[i] = np.array2string(pyps.qmin)
         elif a == 2:
             sendtemp[i] = pyp0.condensed + 10
             sendtemp2[i] = GS[a]
@@ -315,13 +404,11 @@ def findPhaseMag110(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
     sendcounts2 = np.array(comm.gather(sendtemp2.shape[0], 0))
     sendcounts3 = np.array(comm.gather(sendtemp3.shape[0], 0))
     sendcounts4 = np.array(comm.gather(sendtemp4.shape[0], 0))
-    # sendcounts5 = np.array(comm.gather(sendtemp5.shape[0], 0))
 
     comm.Gatherv(sendbuf=sendtemp, recvbuf=(rectemp, sendcounts), root=0)
     comm.Gatherv(sendbuf=sendtemp2, recvbuf=(rectemp2, sendcounts2), root=0)
     comm.Gatherv(sendbuf=sendtemp3, recvbuf=(rectemp3, sendcounts3), root=0)
     comm.Gatherv(sendbuf=sendtemp4, recvbuf=(rectemp4, sendcounts4), root=0)
-    # comm.Gatherv(sendbuf=sendtemp5, recvbuf=(rectemp5, sendcounts5), root=0)
 
 
     if rank == 0:
@@ -329,7 +416,6 @@ def findPhaseMag110(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
         rectemp2 = rectemp2.reshape((nK, nH))
         rectemp3 = rectemp3.reshape((nK, nH))
         rectemp4 = rectemp4.reshape((nK, nH))
-        # rectemp5 = rectemp5.reshape((nK, nH))
         np.savetxt('Files/' + filename+'.txt', rectemp)
         np.savetxt('Files/' + filename + '_MFE.txt', rectemp2)
         np.savetxt('Files/' + filename + '_lam.txt', rectemp3)
@@ -341,8 +427,24 @@ def findPhaseMag110(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
         graphColorMesh(JP, h, rectemp2,'Files/' + filename + '_MFE')
         graphColorMesh(JP, h, rectemp3,'Files/' + filename + '_lam')
         graphColorMesh(JP, h, rectemp4,'Files/' + filename + '_mag')
-        # np.savetxt('Files/' + filename + '_q_condensed.txt', rectemp5,fmt="%s")
+
 def findPhaseMag111(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False, Jpmpm=0):
+    """MPI-parallel Jpm-h phase diagram for [111] field direction.
+
+    Compares 0-flux and π-flux ans\"atze at each (Jpm, h) grid point.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction unit vector.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: If True, use Jxx-dominant coupling convention.
+        Jpmpm: Bond-dependent exchange (default 0).
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -375,7 +477,6 @@ def findPhaseMag111(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
         rectemp2 = np.zeros(le, dtype=np.float64)
         rectemp3 = np.zeros(le, dtype=np.float64)
         rectemp4 = np.zeros(le, dtype=np.float64)
-        # rectemp5 = np.zeros(le, dtype='<U12')
 
     for i in range(currsizeK):
         if Jxx==True:
@@ -390,42 +491,32 @@ def findPhaseMag111(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
 
         GS = np.array([py0s.GS(), pyps.GS()])
         a = np.argmin(GS)
-        # print(GS, a)
         if a == 0:
             sendtemp[i] = py0s.condensed
             sendtemp2[i] = GS[a]
             sendtemp3[i] = py0s.lams[0]
             sendtemp4[i] = py0s.magnetization()
-            # sendtemp5[i] = np.array2string(py0s.qmin)
         else:
             sendtemp[i] = pyps.condensed + 5
             sendtemp2[i] = GS[a]
             sendtemp3[i] = pyps.lams[0]
             sendtemp4[i] = pyps.magnetization()
-            # sendtemp5[i] = np.array2string(pyps.qmin)
-        # end = time.time()
-        # print("This iteration costs " + str(end - start))
 
     sendcounts = np.array(comm.gather(sendtemp.shape[0], 0))
     sendcounts2 = np.array(comm.gather(sendtemp2.shape[0], 0))
     sendcounts3 = np.array(comm.gather(sendtemp3.shape[0], 0))
     sendcounts4 = np.array(comm.gather(sendtemp4.shape[0], 0))
-    # sendcounts5 = np.array(comm.gather(sendtemp5.shape[0], 0))
 
     comm.Gatherv(sendbuf=sendtemp, recvbuf=(rectemp, sendcounts), root=0)
     comm.Gatherv(sendbuf=sendtemp2, recvbuf=(rectemp2, sendcounts2), root=0)
     comm.Gatherv(sendbuf=sendtemp3, recvbuf=(rectemp3, sendcounts3), root=0)
     comm.Gatherv(sendbuf=sendtemp4, recvbuf=(rectemp4, sendcounts4), root=0)
-    # comm.Gatherv(sendbuf=sendtemp5, recvbuf=(rectemp5, sendcounts5), root=0)
-
-    # comm.Gatherv(sendbuf=sendtemp2, recvbuf=(rectemp2, sendcounts2), root=0)
 
     if rank == 0:
         rectemp = rectemp.reshape((nK, nH))
         rectemp2 = rectemp2.reshape((nK, nH))
         rectemp3 = rectemp3.reshape((nK, nH))
         rectemp4 = rectemp4.reshape((nK, nH))
-        # rectemp5 = rectemp5.reshape((nK, nH))
         np.savetxt('Files/' + filename+'.txt', rectemp)
         np.savetxt('Files/' + filename + '_MFE.txt', rectemp2)
         np.savetxt('Files/' + filename + '_lam.txt', rectemp3)
@@ -437,8 +528,28 @@ def findPhaseMag111(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx
         graphColorMesh(JP, h, rectemp2,'Files/' + filename + '_MFE')
         graphColorMesh(JP, h, rectemp3,'Files/' + filename + '_lam')
         graphColorMesh(JP, h, rectemp4,'Files/' + filename + '_mag')
-        # np.savetxt('Files/' + filename + '_q_condensed.txt', rectemp5, fmt="%s")
+
 def findPhaseMag_separate(JPm, JPmax, nK, hm, hmax, nH, n, flux, BZres, kappa, filename, Jxx=False, Jpmpm=0, FF=False, theta=0):
+    """MPI-parallel Jpm-h phase diagram for a single flux ansatz.
+
+    Unlike findPhaseMag110/111, this evaluates only one specified flux
+    configuration rather than comparing multiple ans\"atze.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        flux: Gauge flux configuration.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: If True, use Jxx-dominant coupling.
+        Jpmpm: Bond-dependent exchange (default 0).
+        FF: Flat-band flux flag (default False).
+        theta: Rotation angle (default 0).
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -488,7 +599,7 @@ def findPhaseMag_separate(JPm, JPmax, nK, hm, hmax, nH, n, flux, BZres, kappa, f
             sendtemp3[i] = (py0s.xi<=1e-8).all()
             sendtemp4[i] = (py0s.chi<=1e-8).all()
             sendtemp5[i] = py0s.magnetization()
-        except:
+        except (RuntimeWarning, RuntimeError, ValueError):
             sendtemp[i] = True
             sendtemp2[i] = np.nan
             sendtemp3[i] = np.nan
@@ -521,16 +632,23 @@ def findPhaseMag_separate(JPm, JPmax, nK, hm, hmax, nH, n, flux, BZres, kappa, f
         np.savetxt(filename + '_chi.txt', rectemp4)
         np.savetxt(filename + '_mag.txt', rectemp5)
 
-        # JP = np.linspace(JPm, JPmax, nK)
-        # h = np.linspace(hm, hmax, nH)
-        # graphMagPhase(JP, h, rectemp, 'Files/' + filename)
-        # graphColorMesh(JP, h, rectemp2,'Files/' + filename + '_MFE')
-        # graphColorMesh(JP, h, rectemp3,'Files/' + filename + '_lam')
-        # graphColorMesh(JP, h, rectemp4,'Files/' + filename + '_mag')
-        # np.savetxt('Files/' + filename + '_q_condensed.txt', rectemp5,fmt="%s")
-
 def PhaseMag110_linescan(JPm, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False, Jpmpm=0):
+    """Single-Jpm line scan over h for [110], comparing four flux sectors.
 
+    Args:
+        JPm: Fixed Jpm value.
+        hm, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: Jxx-dominant convention flag.
+        Jpmpm: Bond-dependent exchange.
+
+    Returns:
+        (condensed, MFE, XI, CHI) arrays.
+    """
     h = np.linspace(hm, hmax,nH)
 
     MFE = np.zeros(nH)
@@ -573,7 +691,22 @@ def PhaseMag110_linescan(JPm, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False
     return condensed, MFE, XI, CHI
 
 def PhaseMag111_linescan(JPm, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False, Jpmpm=0):
+    """Single-Jpm line scan over h for [111], comparing two flux sectors.
 
+    Args:
+        JPm: Fixed Jpm value.
+        hm, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: Jxx-dominant convention flag.
+        Jpmpm: Bond-dependent exchange.
+
+    Returns:
+        (condensed, MFE, XI, CHI) arrays.
+    """
     h = np.linspace(hm, hmax,nH)
 
     MFE = np.zeros(nH)
@@ -609,7 +742,24 @@ def PhaseMag111_linescan(JPm, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False
     return condensed, MFE, XI, CHI
 
 def PhaseMag_linescan(Jxx, Jyy, Jzz, theta, hm, hmax, nH, n, BZres, kappa, filename):
+    """General line scan over h with explicit Jxx/Jyy/Jzz couplings.
 
+    For [110] direction, compares four flux sectors; otherwise two.
+    Uses the explicit coupling convention rather than Jpm parameterisation.
+
+    Args:
+        Jxx, Jyy, Jzz: Exchange couplings.
+        theta: Rotation angle.
+        hm, hmax: Field range.
+        nH: Number of field values.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+
+    Returns:
+        (condensed, MFE, XI, CHI) arrays.
+    """
     h = np.linspace(hm, hmax,nH)
 
     if (n == h110).all():
@@ -646,9 +796,6 @@ def PhaseMag_linescan(Jxx, Jyy, Jzz, theta, hm, hmax, nH, n, BZres, kappa, filen
             temppy = np.array([py0s, pyps, pyp0, pyzp])
 
         a = np.argmin(GS)
-        # MFE[i] = GS[a]
-        # XI[i] = (temppy[a].xi <= 1e-8).all()
-        # CHI[i] = (temppy[a].chi <= 1e-8).all()
         phase_d[i] = temppy[a].condensed + a*2
         MFE[i] = GS
 
@@ -661,12 +808,27 @@ def PhaseMag_linescan(Jxx, Jyy, Jzz, theta, hm, hmax, nH, n, BZres, kappa, filen
     np.savetxt(filename+"_allcon.txt", condensed)
     np.savetxt(filename+"_MFE.txt", MFE)
     np.savetxt(filename+".txt", phase_d)
-    # np.savetxt(filename+"_XI.txt", XI)
-    # np.savetxt(filename+"_CHI.txt", CHI)
     return condensed, MFE, XI, CHI
 
 
 def completeSpan(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, flux, filename, observables=False):
+    """MPI-parallel Jpm-h scan for a single flux, saving full info to netCDF4.
+
+    Records condensation status, MFE, lambda, and condensed wavevectors
+    at each grid point and writes the results to a netCDF4 file.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        flux: Gauge flux configuration.
+        filename: Output prefix.
+        observables: If True, also compute observables (unused).
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -752,6 +914,21 @@ def completeSpan(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, flux, filename, 
             temp_var4.long_name = "isCondensed"
 
 def findPhaseMag_simple(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename):
+    """MPI-parallel Jpm-h phase diagram comparing 0-flux and \u03c0-flux.
+
+    Simpler variant without direction-specific flux sectors.  Saves
+    condensed wavevectors to netCDF4.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -789,15 +966,12 @@ def findPhaseMag_simple(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename)
         rectemp5 = np.zeros((le, 3), dtype=np.float64)
 
     for i in range(currsizeK):
-        # start = time.time()
-        # print(currJH[i])
         py0s = pycon.piFluxSolver(-2*currJH[i][0], -2*currJH[i][0], 1, h=currJH[i][1], n=n, kappa=kappa, BZres=BZres, flux=np.zeros(4))
         pyps = pycon.piFluxSolver(-2*currJH[i][0], -2*currJH[i][0], 1, h=currJH[i][1], n=n, kappa=kappa, BZres=BZres, flux=np.ones(4)*np.pi)
         py0s.solvemeanfield()
         pyps.solvemeanfield()
         GS = np.array([py0s.MFE(), pyps.MFE()])
         a = np.argmin(GS)
-        # print(GS, a)
         if a == 0:
             sendtemp[i] = py0s.condensed + 5*a
             sendtemp2[i] = GS[a]
@@ -810,9 +984,6 @@ def findPhaseMag_simple(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename)
             sendtemp3[i] = pyps.lams[0]
             sendtemp4[i] = pyps.magnetization()
             sendtemp5[i] = pyps.qmin
-        # end = time.time()
-        # print("This iteration costs " + str(end - start))
-#
 
 
     sendcounts = np.array(comm.gather(sendtemp.shape[0], 0))
@@ -826,8 +997,6 @@ def findPhaseMag_simple(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename)
     comm.Gatherv(sendbuf=sendtemp3, recvbuf=(rectemp3, sendcounts3), root=0)
     comm.Gatherv(sendbuf=sendtemp4, recvbuf=(rectemp4, sendcounts4), root=0)
     comm.Gatherv(sendbuf=sendtemp5, recvbuf=(rectemp5, sendcounts5), root=0)
-
-    # comm.Gatherv(sendbuf=sendtemp2, recvbuf=(rectemp2, sendcounts2), root=0)
 
     if rank == 0:
         rectemp = rectemp.reshape((nK, nH))
@@ -861,10 +1030,18 @@ def findPhaseMag_simple(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename)
         graphColorMesh(JP, h, rectemp4,'Files/' + filename + '_mag')
 
 def findXYZPhase(JPm, JPmax, JP1m, JP1max, nK, BZres, kappa, filename):
-    # totaltask = nK*nH
-    # increment = totaltask/50
-    # count = 0
-    #
+    """MPI-parallel Jxx-Jzz (XYZ) phase diagram, comparing two flux sectors.
+
+    Uses the symmetrised triangular grid from XYZparambuilder.
+
+    Args:
+        JPm, JPmax: Jxx/Jyy range.
+        JP1m, JP1max: Jzz range.
+        nK: Grid points per axis.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -947,9 +1124,22 @@ def findXYZPhase(JPm, JPmax, JP1m, JP1max, nK, BZres, kappa, filename):
 
 
 def findXYZPhase_separate(JPm, JPmax, JP1m, JP1max, nK, BZres, kappa, flux, filename, *args, symmetrized=True):
-    # totaltask = nK*nH
-    # increment = totaltask/50
-    # count = 0
+    """MPI-parallel Jxx-Jzz phase diagram for a single flux ansatz.
+
+    Optionally uses the symmetrised triangular grid.  Records
+    condensation, MFE, xi, and chi at each grid point.
+
+    Args:
+        JPm, JPmax: Jxx range.
+        JP1m, JP1max: Jzz range.
+        nK: Grid points per axis.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        flux: Gauge flux configuration.
+        filename: Output prefix.
+        *args: Extra arguments forwarded to piFluxSolver.
+        symmetrized: If True, use symmetrised grid (default True).
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -993,7 +1183,7 @@ def findXYZPhase_separate(JPm, JPmax, JP1m, JP1max, nK, BZres, kappa, flux, file
             sendtemp2[i] = py0s.MFE()
             sendtemp3[i] = (py0s.xi<=1e-8).all()
             sendtemp4[i] = (py0s.chi<=1e-8).all()
-        except:
+        except (RuntimeWarning, RuntimeError, ValueError):
             sendtemp[i] = np.nan
             sendtemp2[i] = np.nan
             sendtemp3[i] = np.nan
@@ -1035,10 +1225,20 @@ def findXYZPhase_separate(JPm, JPmax, JP1m, JP1max, nK, BZres, kappa, flux, file
         graphColorMesh(JP, JP1, rectemp4,'Files/' + filename + '_chi')
         
 def findXYZPhase_separate_unconstrained(JPm, JPmax, JP1m, JP1max, nK, BZres, kappa, flux, filename):
-    # totaltask = nK*nH
-    # increment = totaltask/50
-    # count = 0
-    #
+    """MPI-parallel Jxx-Jzz phase diagram with unconstrained mean field.
+
+    Same as findXYZPhase_separate but sets unconstrained=True on the
+    solver, relaxing the single-occupancy constraint.
+
+    Args:
+        JPm, JPmax: Jxx range.
+        JP1m, JP1max: Jzz range.
+        nK: Grid points per axis.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        flux: Gauge flux configuration.
+        filename: Output prefix.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -1057,18 +1257,15 @@ def findXYZPhase_separate_unconstrained(JPm, JPmax, JP1m, JP1max, nK, BZres, kap
     sendtemp = np.zeros(currsizeK, dtype=np.float64)
     sendtemp2 = np.zeros(currsizeK, dtype=np.float64)
     sendtemp3 = np.zeros(currsizeK, dtype=np.complex128)
-    # sendtemp4 = np.zeros(currsizeK, dtype=np.complex128)
 
     rectemp = None
     rectemp2 = None
     rectemp3 = None
-    # rectemp4 = None
 
     if rank == 0:
         rectemp = np.zeros(le, dtype=np.float64)
         rectemp2 = np.zeros(le, dtype=np.float64)
         rectemp3 = np.zeros(le, dtype=np.complex128)
-        # rectemp4 = np.zeros(le, dtype=np.complex128)
 
     for i in range (currsizeK):
         py0s = pycon.piFluxSolver(currJH[i][0], 1, currJH[i][1], kappa=kappa, BZres=BZres, flux=flux, unconstrained=True)
@@ -1078,7 +1275,7 @@ def findXYZPhase_separate_unconstrained(JPm, JPmax, JP1m, JP1max, nK, BZres, kap
             sendtemp[i] = py0s.condensed
             sendtemp2[i] = py0s.MFE()
             sendtemp3[i] = (py0s.xi<=1e-6).all()
-        except:
+        except (RuntimeWarning, RuntimeError, ValueError):
             sendtemp[i] = np.nan
             sendtemp2[i] = np.nan
             sendtemp3[i] = np.nan
@@ -1088,25 +1285,19 @@ def findXYZPhase_separate_unconstrained(JPm, JPmax, JP1m, JP1max, nK, BZres, kap
     sendcounts = np.array(comm.gather(sendtemp.shape[0], 0))
     sendcounts2 = np.array(comm.gather(sendtemp2.shape[0], 0))
     sendcounts3 =  np.array(comm.gather(sendtemp3.shape[0], 0))
-    # sendcounts4 = np.array(comm.gather(sendtemp4.shape[0], 0))
 
     comm.Gatherv(sendbuf=sendtemp, recvbuf=(rectemp, sendcounts), root=0)
     comm.Gatherv(sendbuf=sendtemp2, recvbuf=(rectemp2, sendcounts2), root=0)
     comm.Gatherv(sendbuf=sendtemp3, recvbuf=(rectemp3, sendcounts3), root=0)
-    # comm.Gatherv(sendbuf=sendtemp4, recvbuf=(rectemp4, sendcounts4), root=0)
 
     if rank == 0:
         rectemp = inverseXYZparambuilder(rectemp.reshape((int(nK/2),nK+1)))
         rectemp2 = inverseXYZparambuilder(rectemp2.reshape((int(nK/2),nK+1)))
         rectemp3 = inverseXYZparambuilder(rectemp3.reshape((int(nK/2),nK+1)))
 
-
-        # rectemp4 = rectemp4.reshape((nK,nK))
-
         np.savetxt('Files/' + filename+'.txt', rectemp)
         np.savetxt('Files/' + filename + '_MFE.txt', rectemp2)
         np.savetxt('Files/' + filename + '_xi.txt', rectemp3)
-        # np.savetxt('Files/' + filename + '_chi.txt', rectemp4)
 
         JP = np.linspace(JPm, JPmax, nK)
         JP1 = np.linspace(JP1m, JP1max, nK)
@@ -1114,11 +1305,20 @@ def findXYZPhase_separate_unconstrained(JPm, JPmax, JP1m, JP1max, nK, BZres, kap
         graphMagPhase(JP, JP1, rectemp, 'Files/' + filename)
         graphColorMesh(JP, JP1, rectemp2,'Files/' + filename + '_MFE')
         graphColorMesh(JP, JP1, rectemp3,'Files/' + filename + '_xi')
-        # graphColorMesh(JP, JP1, rectemp4,'Files/' + filename + '_chi')
 
 
 
 def conclude_XYZ_0_field(filename, Jpmin, Jpmax):
+    """Combine XYZ zero-field results from four runs into a unified phase diagram.
+
+    Reads MFE, xi, chi, and condensation files for 0-flux (nS=0/1)
+    and \u03c0-flux (nS=0/1), determines the ground state at each point,
+    and plots the resulting phase diagram.
+
+    Args:
+        filename: Common filename prefix for the four result sets.
+        Jpmin, Jpmax: Coupling range for axis labels.
+    """
 
     A1 = filename+"_0_flux"
     A2 = filename+"_0_flux_nS=1"
@@ -1178,7 +1378,6 @@ def conclude_XYZ_0_field(filename, Jpmin, Jpmax):
             Jpmpm[i,j] = (Jxx-Jyy)/4
 
             tempD = D[:,i,j]
-            # tempD = np.array([D[0,i,j],D[1,nSdexi,nSdexj],D[2,i,j],D[3,i,j]])
             a = np.argmin(tempD)
 
             if not C[a,i,j]:
@@ -1188,16 +1387,9 @@ def conclude_XYZ_0_field(filename, Jpmin, Jpmax):
                 MFE[i, j] = D[a, i, j]
             else:
                 phase[i+offset,j+offset] = np.nan
-            # if not C[a,i,j]:
-            #     phase[i,j] = phase[i,j] + 5*X[a,i,j]
+
     phase[13+offset,13+offset] = 0
-    # plt.pcolormesh(Jpm, Jpmpm, phase)
-    # plt.ylim([0,0.5])
-    # # plt.colorbar()
-    # plt.xlabel(r"$J_{\pm}/J_{yy}$")
-    # plt.ylabel(r"$J_{\pm\pm}/J_{yy}$")
-    # plt.savefig(filename+"Jpm_Jpmpm.pdf")
-    # plt.clf()
+
     plt.imshow(phase.T, origin='lower', extent=[Jpmin, Jpmax, Jpmin, Jpmax], aspect='equal')
     plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
@@ -1206,21 +1398,18 @@ def conclude_XYZ_0_field(filename, Jpmin, Jpmax):
     plt.clf()
 
     plt.imshow(xi.T, origin='lower', interpolation='bilinear', extent=[Jpmin, Jpmax, Jpmin, Jpmax], aspect='equal')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_xi.pdf")
     plt.clf()
 
     plt.imshow(chi.T, origin='lower', interpolation='bilinear', extent=[Jpmin, Jpmax, Jpmin, Jpmax], aspect='equal')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_chi.pdf")
     plt.clf()
 
     plt.imshow(MFE.T, origin='lower', interpolation='bilinear', extent=[Jpmin, Jpmax, Jpmin, Jpmax], aspect='equal')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_MFE.pdf")
@@ -1228,6 +1417,11 @@ def conclude_XYZ_0_field(filename, Jpmin, Jpmax):
 
 
 def conclude_XYZ_0_field_unconstrained(filename):
+    """Combine unconstrained XYZ results into a phase diagram.
+
+    Args:
+        filename: Common filename prefix for the two result sets.
+    """
     A1 = filename+"_0_flux_unconstrained"
     A2 = filename+"_pi_flux_unconstrained"
 
@@ -1261,8 +1455,7 @@ def conclude_XYZ_0_field_unconstrained(filename):
             Jyy = -0.5+(1.5/80*(j+1))
             Jpm[i,j] = -(Jxx+Jyy)/4
             Jpmpm[i,j] = (Jxx-Jyy)/4
-            # if not C[a,i,j]:
-            #     phase[i,j] = phase[i,j] + 5*X[a,i,j]
+
     plt.pcolormesh(Jpm, Jpmpm, phase)
     plt.ylim([0,0.5])
     plt.colorbar()
@@ -1274,14 +1467,19 @@ def conclude_XYZ_0_field_unconstrained(filename):
     plt.clf()
 
 def conclude_XYZ_finite_field(filename, Jpmin, Jpmax, hmin, hmax):
+    """Plot the XYZ finite-field phase diagram, masking condensed phases.
+
+    Args:
+        filename: Path to the phase data file.
+        Jpmin, Jpmax: Coupling range.
+        hmin, hmax: Field range.
+    """
     A = np.loadtxt(filename+'.txt')
     A = np.where(A==1, np.nan, A)
     A = np.where(A==6, np.nan, A)
     A = np.where(A==11, np.nan, A)
     A = np.where(A==16, np.nan, A)
 
-
-    # plt.show()
 
     for i in range(len(A)):
         for j in range(A.shape[1]):
@@ -1296,6 +1494,15 @@ def conclude_XYZ_finite_field(filename, Jpmin, Jpmax, hmin, hmax):
 
 
 def conclude_XYZ_0_field_job_array(filename):
+    """Combine SLURM job-array output files into a unified zero-field XYZ phase diagram.
+
+    Parses the directory of output files from a SLURM job array,
+    reconstructs the full (Jxx, Jzz) grid, determines ground states,
+    and saves phase/MFE/xi/chi plots.
+
+    Args:
+        filename: Directory containing the job-array output files.
+    """
 
     import os
 
@@ -1408,21 +1615,6 @@ def conclude_XYZ_0_field_job_array(filename):
                             CHIs[i+offset_x, j+offset_y] = CHI[a, i, j]
                         else:
                             phase[i+offset_x,j+offset_y] = np.nan
-                        
-                        # if  XI[a, i, j] == 0:
-                            # phase[i+offset_x,j+offset_y] = np.nan
-
-                        # if Jpm > 0 and phase[i+offset_x,j+offset_y] == 1:
-                        #     phase[i+offset_x,j+offset_y] = np.nan
-
-                        # if (Jxx < -0.35 or Jyy < -0.35) and phase[i+offset_x,j+offset_y] == 0:
-                        #     phase[i+offset_x,j+offset_y] = np.nan
-
-                        # if (Jxx < -0.35 or Jyy < -0.35) and phase[i+offset_x,j+offset_y] == 1 and np.abs(Jpmpm) > 0.15:
-                        #     phase[i+offset_x,j+offset_y] = np.nan
-                        
-                        # if Jpm == 0:
-                        #     phase[i+offset_x,j+offset_y] = 0
 
 
     plt.imshow(phase.T, origin='lower', extent=[-1, 1, -1, 1], aspect='equal')
@@ -1433,26 +1625,31 @@ def conclude_XYZ_0_field_job_array(filename):
     plt.clf()
 
     plt.imshow(MFEs.T, origin='lower', interpolation='bilinear', extent=[-1, 1, -1, 1], aspect='equal')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_MFE.pdf")
     plt.clf()
 
     plt.imshow(XIs.T, origin='lower', interpolation='bilinear', extent=[-1, 1, -1, 1], aspect='equal')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_xi.pdf")
     plt.clf()
 
     plt.imshow(CHIs.T, origin='lower', interpolation='bilinear', extent=[-1, 1, -1, 1], aspect='equal')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_chi.pdf")
     plt.clf()
 def conclude_XYZ_finite_field_job_array(filename):
+    """Combine SLURM job-array output files into a finite-field XYZ phase diagram.
+
+    Parses a directory of job-array results with direction-dependent
+    flux sector counts, reconstructs the full grid, and plots.
+
+    Args:
+        filename: Directory containing the job-array output files.
+    """
 
     import os
 
@@ -1611,18 +1808,11 @@ def conclude_XYZ_finite_field_job_array(filename):
                 Jpm_length = int(JPM_SECTION_ID) // Jpm_section
                 Jpm_width = int(JPM_SECTION_ID) % Jpm_section
 
-                # Jpm_unit = np.abs(Jend-Jstart)/Jpm_section
-                # h_unit = np.abs(Hend-Hstart)/Jpm_section
-
                 offset_x = Jpm_length * grid_reso
                 offset_y = Jpm_width * grid_reso
 
                 for i in range(len(d0)):
                     for j in range(d0.shape[1]):
-                        # Jxx = Jpm_length_start+((Jpm_length_end-Jpm_length_start)/d0.shape[0]*(i+1))
-                        # Jyy = Jpm_width_start+((Jpm_width_end-Jpm_width_start)/d0.shape[1]*(j+1))
-                        # Jpm = -(Jxx+Jyy)/4
-                        # Jpmpm = (Jxx-Jyy)/4
                         tempD = MFE[:,i,j]
                         a = np.argmin(tempD)
 
@@ -1633,21 +1823,6 @@ def conclude_XYZ_finite_field_job_array(filename):
                             CHIs[i+offset_x, j+offset_y] = CHI[a, i, j]
                         else:
                             phase[i+offset_x,j+offset_y] = np.nan
-                        
-                        # if  XI[a, i, j] == 0:
-                            # phase[i+offset_x,j+offset_y] = np.nan
-
-                        # if Jpm > 0 and phase[i+offset_x,j+offset_y] == 1:
-                        #     phase[i+offset_x,j+offset_y] = np.nan
-
-                        # if (Jxx < -0.35 or Jyy < -0.35) and phase[i+offset_x,j+offset_y] == 0:
-                        #     phase[i+offset_x,j+offset_y] = np.nan
-
-                        # if (Jxx < -0.35 or Jyy < -0.35) and phase[i+offset_x,j+offset_y] == 1 and np.abs(Jpmpm) > 0.15:
-                        #     phase[i+offset_x,j+offset_y] = np.nan
-                        
-                        # if Jpm == 0:
-                        #     phase[i+offset_x,j+offset_y] = 0
 
 
     plt.imshow(phase.T, origin='lower', extent=[Jstart, Jend, Hstart, Hend], aspect='auto', vmin=0, vmax=3)
@@ -1658,21 +1833,18 @@ def conclude_XYZ_finite_field_job_array(filename):
     plt.clf()
 
     plt.imshow(MFEs.T, origin='lower', extent=[Jstart, Jend, Hstart, Hend], aspect='auto')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_MFE.pdf")
     plt.clf()
 
     plt.imshow(XIs.T, origin='lower', extent=[Jstart, Jend, Hstart, Hend], aspect='auto')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_xi.pdf")
     plt.clf()
 
     plt.imshow(CHIs.T, origin='lower', extent=[Jstart, Jend, Hstart, Hend], aspect='auto')
-    # plt.colorbar()
     plt.xlabel(r"$J_{xx}/J_{yy}$")
     plt.ylabel(r"$J_{zz}/J_{yy}$")
     plt.savefig(filename+"_chi.pdf")
@@ -1681,6 +1853,21 @@ def conclude_XYZ_finite_field_job_array(filename):
 
 #region Phase for Magnetic Field - Exclusive Boson
 def findPhaseMag110_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False):
+    """MPI-parallel exclusive-boson Jpm-h phase diagram for [110].
+
+    Hard-core constraint variant comparing four flux sectors.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: Jxx-dominant convention flag.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -1746,7 +1933,7 @@ def findPhaseMag110_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, 
             else:
                 sendtemp[i] = GS[a]
                 sendtemp1[i] = pyzp.occu_num()
-        except:
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
             sendtemp[i] = np.NaN
             sendtemp1[i] = np.NaN
             sendtemp2[i] = np.NaN
@@ -1773,6 +1960,19 @@ def findPhaseMag110_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, 
         graphColorMesh(JP, h, rectemp1,'Files/' + filename + '_N')
         graphColorMesh(JP, h, rectemp2,'Files/' + filename)
 def findPhaseMag001_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False):
+    """MPI-parallel exclusive-boson Jpm-h phase diagram for [001].
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: Jxx-dominant convention flag.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -1839,7 +2039,7 @@ def findPhaseMag001_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, 
             else:
                 sendtemp[i] = GS[a]
                 sendtemp1[i] = pyzp.occu_num()
-        except:
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
             sendtemp[i] = np.NaN
             sendtemp1[i] = np.NaN
             sendtemp2[i] = np.NaN
@@ -1865,6 +2065,19 @@ def findPhaseMag001_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, 
         graphColorMesh(JP, h, rectemp1, 'Files/' + filename + '_N')
         graphColorMesh(JP, h, rectemp2, 'Files/' + filename)
 def findPhaseMag111_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, Jxx=False):
+    """MPI-parallel exclusive-boson Jpm-h phase diagram for [111].
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        filename: Output prefix.
+        Jxx: Jxx-dominant convention flag.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()
@@ -1915,7 +2128,7 @@ def findPhaseMag111_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, 
             else:
                 sendtemp[i] = GS[a]
                 sendtemp1[i] = pyps.occu_num()
-        except:
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
             sendtemp[i] = np.NaN
             sendtemp1[i] = np.NaN
             sendtemp2[i] = np.NaN
@@ -1941,6 +2154,22 @@ def findPhaseMag111_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, filename, 
         graphColorMesh(JP, h, rectemp1, 'Files/' + filename + '_N')
         graphColorMesh(JP, h, rectemp2, 'Files/' + filename)
 def completeSpan_ex(JPm, JPmax, nK, hm, hmax, nH, n, BZres, kappa, flux, filename):
+    """MPI-parallel exclusive-boson Jpm-h scan, saving to netCDF4.
+
+    Records ground-state energy and occupation number at each
+    grid point and writes results to a netCDF4 file.
+
+    Args:
+        JPm, JPmax: Jpm range.
+        nK: Grid points in Jpm.
+        hm, hmax: Field range.
+        nH: Grid points in h.
+        n: Field direction.
+        BZres: BZ resolution.
+        kappa: Constraint parameter.
+        flux: Gauge flux configuration.
+        filename: Output prefix.
+    """
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     rank = comm.Get_rank()

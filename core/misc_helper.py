@@ -1,3 +1,14 @@
+"""Helper module for the pyrochlore GMFT code.
+
+Provides lattice constants and sublattice geometry, Brillouin-zone path
+generation and high-symmetry points, coordinate transforms between
+scattering-plane labels (h,h,l) etc. and Cartesian reciprocal-space
+vectors, numerical integration quadratures (Gauss–Legendre, trapezoidal,
+Simpson, Monte Carlo), symmetry-equivalence class analysis for
+mean-field ansätze, mean-field parameter builders for various field
+directions, and plotting helpers for 2-D BZ overlays.
+"""
+
 import time
 
 import matplotlib.pyplot as plt
@@ -34,6 +45,7 @@ chi_A = np.array([[[0,1,1,1],
                   ])
 
 xipicell = np.array([[[1,1,1,1],[1,-1,1,1],[1,-1,-1,1],[1,1,-1,1]],[[1,-1,-1,-1],[1,1,-1,-1],[1,1,1,-1],[1,-1,1,-1]]])
+# Reciprocal-lattice basis vectors for the FCC Brillouin zone (Cartesian, units of 2π/a)
 BasisBZA = np.array([2*np.pi*np.array([-1,1,1]),2*np.pi*np.array([1,-1,1]),2*np.pi*np.array([1,1,-1])])
 def magnitude(vector):
     temp = np.einsum('i,ik->k', vector, BasisBZA)
@@ -60,21 +72,7 @@ b3 = np.pi * np.array([1, 1, -1])
 zppz = np.array([0, np.pi, np.pi, 0])
 pzzp = np.array([np.pi, 0, 0, np.pi])
 
-# Gamma = np.array([0, 0, 0])
-# L = np.pi * np.array([1, 1, 1])
-# X = 2 * np.pi * np.array([1, 0, 0])
-# W = 2 * np.pi * np.array([1, 0, 1 / 2])
-# K = 2 * np.pi * np.array([3/4, 0, 3 / 4])
-# U = 2 * np.pi * np.array([1, 1/4, 1 / 4])
-
-
-# Gamma = np.array([0, 0, 0])
-# L = np.array([1, 1, 1])/2
-# X = np.array([0, 0.5, 0.5])
-# W = np.array([0.25, 0.75, 0.5])
-# K = np.array([0.375, 0.75, 0.375])
-# U = np.array([0.25, 0.625, 0.625])
-
+# High-symmetry points for the FCC Brillouin zone (Cartesian reciprocal-space coordinates)
 Gamma = np.array([0, 0, 0])
 Gammap = 4 * np.pi * np.array([1, 0, 0])
 K = 2 * np.pi * np.array([3/4, -3/4, 0])
@@ -86,24 +84,6 @@ U = 2 * np.pi * np.array([1/4, 1/4, 1])
 W1 = 2 * np.pi * np.array([0, 1/2, 1])
 X1 = 2 * np.pi * np.array([0, 0, 1])
 
-# Gamma = np.array([0, 0, 0])
-# K = np.array([-0.375, 0.375, 0])
-# W = np.array([-0.25, 0.5, 0.25])
-# X = np.array([0, 0.5, 0.5])
-# L = np.array([1, 1, 1])/2
-# U = np.array([0.625, 0.625, 0.25])
-# W1 = np.array([0.75, 0.5, 0.25])
-# X1 = np.array([0.5,0.5, 0])
-
-# Gamma = np.array([0, 0, 0])
-# K = np.array([3/8,3/4,3/8])
-# W = np.array([1/4,3/4,1/2])
-# X = np.array([0, 0.5, 0.5])
-# L = np.array([1, 1, 1])/2
-# U = np.array([1/4,5/8,5/8])
-# W1 = np.array([1/4,3/4,1/2])
-# X1 = np.array([0, 0.5, 0.5])
-
 stepN = magnitude_bi(U, W1)/graphres
 # print(np.einsum('i,ik->k',W,BasisBZA),np.einsum('i,ik->k',K,BasisBZA),np.einsum('i,ik->k',X,BasisBZA) )
 @nb.njit
@@ -113,8 +93,12 @@ def repcoord(a, b, c):
 
 
 
+# Local [111] axes for each sublattice (unit vectors pointing from the sublattice site
+# toward the centre of its tetrahedron)
 z = np.array([np.array([1,1,1])/np.sqrt(3), np.array([1,-1,-1])/np.sqrt(3), np.array([-1,1,-1])/np.sqrt(3), np.array([-1,-1,1])/np.sqrt(3)])
+# Local transverse x-axes (perpendicular to z within the mirror plane of each sublattice)
 x = np.array([[-2,1,1],[-2,-1,-1],[2,1,-1], [2,-1,1]])/np.sqrt(6)
+# Sublattice position vectors within the conventional unit cell
 e = np.array([e0,e1,e2,e3])
 @nb.njit
 def neta(alpha):
@@ -162,6 +146,8 @@ def bose(beta, omega):
             
         return result
 
+# Compute the sublattice polarisation form-factor matrix g_{ij}(q) = z_i · z_j - (z_i · q̂)(z_j · q̂).
+# The short name `g` matches the standard physics notation (see e.g. Savary & Balents).
 def g(q):
     M = np.zeros((4,4))
     for i in range(4):
@@ -220,15 +206,18 @@ def gNSFx(q, v):
             M[i,j] = contract('a,a, b, b->',x[i], v, x[j], v)
     return M
 
+# Nearest-neighbour displacement vectors from the sublattice site to the shared vertex,
+# with sign convention NN[α] = −e_α (negated sublattice positions in the primitive cell)
 NN = -np.array([np.array([1 / 4, 1 / 4, 1 / 4]), np.array([1 / 4, -1 / 4, -1 / 4]), np.array([-1 / 4, 1 / 4, -1 / 4]), np.array([-1 / 4, -1 / 4, 1 / 4])])
 
-
+# NNminus[i,j] = NN[i] - NN[j]: displacement differences used in Fourier phase factors
 NNminus = np.zeros((4,4,3), dtype=float)
 for i in range(4):
     for j in range(4):
         NNminus[i,j,:] = NN[i]-NN[j]
 
 
+# NNplus[i,j] = NN[i] + NN[j]: displacement sums used in anomalous (pairing) Fourier phase factors
 NNplus = np.zeros((4,4,3), dtype=float)
 for i in range(4):
     for j in range(4):
@@ -272,6 +261,21 @@ def indextoignore_tol(a1, a2, tol):
 
 # @nb.njit
 def genBZ(d, m=1):
+    """Generate a uniform grid of k-points in the first Brillouin zone.
+
+    Parameters
+    ----------
+    d : int
+        Number of grid points along each reciprocal-lattice direction.
+    m : float, optional
+        Upper bound of the grid in each direction (default 1, i.e. one BZ).
+
+    Returns
+    -------
+    np.ndarray, shape (N, 3)
+        Array of k-points (in reduced coordinates), augmented with all
+        high-symmetry points from ``genALLSymPointsBare``.
+    """
     dj = d*1j
     b = np.mgrid[0:m:dj, 0:m:dj, 0:m:dj].reshape(3,-1).T
     b = np.concatenate((b,genALLSymPointsBare()))
@@ -299,13 +303,15 @@ def step(mu):
 
 
 
+# Static gauge field A_{π} encoding the π-flux ansatz on each unit-cell plaquette.
+# Rows index the unit-cell sublattice, columns the bond direction.
 A_pi = np.array([[0,0,0,0],
                   [0,np.pi,0,0],
                   [0,np.pi,np.pi,0],
                   [0,0,np.pi,0]])
 
-# A_pi = np.zeros((4,4))
-
+# Permutation matrices encoding how sublattice indices are exchanged under
+# the three non-trivial translations of the magnetic (π-flux) unit cell.
 piunitcell = np.array([
     [[1,0,0,0],
      [0,1,0,0],
@@ -397,7 +403,7 @@ piunitcellCoord = np.array([[0,0,0],[0,1,0],[0,0,1],[0,1,1]])
 
 
 
-number = 8
+# Off-diagonal mask (1 everywhere except the diagonal): used to select inter-sublattice terms
 notrace = np.ones((4,4))-np.diag([1,1,1,1])
 
 A_pi_rs_traced = np.zeros((4,4,4))
@@ -457,6 +463,21 @@ def unitCell(mu):
 
 
 def drawLine(A, B, stepN):
+    """Return an array of evenly spaced points along the line from *A* to *B*.
+
+    The number of points is determined by ``|A - B| / stepN``.
+
+    Parameters
+    ----------
+    A, B : array_like, shape (3,)
+        Start and end points in reciprocal space.
+    stepN : float
+        Approximate spacing between successive points.
+
+    Returns
+    -------
+    np.ndarray, shape (num, 3)
+    """
     N = magnitude_bi(A, B)
     num = int(N/stepN)
     temp = np.linspace(A, B, num)
@@ -494,17 +515,6 @@ def obliqueProj(W):
     y = contract('j,ij->i', W, BasisBZA)
     A = np.array(np.matmul(np.linalg.inv(M), y))
     return A
-
-# Gamma = np.array([0, 0, 0])
-# X = np.array([0, 0.5, 0.5])
-# K = np.array([-0.375, 0.375, 0])
-# W = np.array([-0.25, 0.5, 0.25])
-#
-#
-# L = np.array([1, 1, 1])/2
-# U = np.array([0.625, 0.625, 25])
-# W1 = np.array([0.75, 0.5, 0.25])
-# X1 = np.array([0.5,0.5, 0])
 
 #Path to 1-10
 GammaX = drawLine(Gamma, X, stepN)
@@ -815,6 +825,20 @@ def setdiff1d_nb_faster(arr1, arr2):
     return out[:cur]
 @nb.njit
 def symmetry_equivalence(K, equi_relation):
+    """Partition k-points into equivalence classes under a given symmetry.
+
+    Parameters
+    ----------
+    K : np.ndarray, shape (N, 3)
+        Array of k-points.
+    equi_relation : callable(k1, k2) -> bool
+        Numba-jitted function returning True when two k-points are equivalent.
+
+    Returns
+    -------
+    representatives : np.ndarray, shape (M, 3)
+        One representative k-point per equivalence class.
+    """
     equiv_classes = []
 
     # Step 2: Find equivalence classes
@@ -837,6 +861,22 @@ def symmetry_equivalence(K, equi_relation):
 
 
 def determineEquivalence(n, flux):
+    """Select the appropriate gauge construction for a given field direction.
+
+    Parameters
+    ----------
+    n : array_like, shape (3,)
+        Unit vector along the applied magnetic-field direction.
+    flux : array_like
+        Flux configuration parameters.
+
+    Returns
+    -------
+    A_pi_here : np.ndarray
+        Static gauge field.
+    n1, n2 : int
+        Discrete symmetry labels.
+    """
     if (n == h110).all():
         A_pi_here, n1, n2 = constructA_pi_110(flux)
     elif (n == h111).all():
@@ -893,24 +933,31 @@ def BZbasis(mu):
 
 
 def hnhltoK(H, L, K=0):
+    """Convert (h, -h, l) scattering-plane coordinates to Cartesian k-vectors."""
     return np.einsum('ij,k->ijk',H, np.array([-0.5,0.5,0])) \
         + np.einsum('ij,k->ijk',L, np.array([0.5,0.5,0])) \
         + K*np.array([0.5,0.5,1])
 
 def hhltoK(H, L, K=0):
+    """Convert (h, h, l) scattering-plane coordinates to Cartesian k-vectors."""
     return np.einsum('ij,k->ijk',H, np.array([0.5,0.5,1])) \
         + np.einsum('ij,k->ijk',L, np.array([0.5,0.5,0])) \
         + K*np.array([-0.5,0.5,0])
+
 def hkztoK(H, K, L=0):
+    """Convert (h, k, 0) scattering-plane coordinates to Cartesian k-vectors."""
     return np.einsum('ij,k->ijk',H, np.array([0,0.5,0.5])) \
         + np.einsum('ij,k->ijk',K, np.array([0.5,0,0.5])) \
         + L*np.array([0.5, 0.5, 0])
+
 def hhknktoK(H, K, L=0):
+    """Convert (h, h+k, -k) scattering-plane coordinates to Cartesian k-vectors."""
     return np.einsum('ij,k->ijk',H, np.array([0.5,0.5,1])) \
         + np.einsum('ij,k->ijk',K, np.array([-0.5,0.5,0])) \
         + L*np.array([0.5,0.5,0])
 
 def hnhkkn2ktoK(H, K, L=0):
+    """Convert (-h, h+k, k-2k) scattering-plane coordinates to Cartesian k-vectors."""
     return np.einsum('ij,k->ijk',H, np.array([-0.5,0.5,0])) \
         + np.einsum('ij,k->ijk',K, np.array([-0.5,-0.5,1])) \
         + L*np.array([1,1,1])
@@ -993,6 +1040,24 @@ def gauss_quadrature_1D_pts(a, b, n):
 
 
 def gauss_quadrature_3D_pts(a, b, c, d, e, g, n1, n2, n3):
+    """Generate 3-D Gauss–Legendre quadrature points and weights.
+
+    Parameters
+    ----------
+    a, b : float
+        Integration limits along the first axis.
+    c, d : float
+        Integration limits along the second axis.
+    e, g : float
+        Integration limits along the third axis.
+    n1, n2, n3 : int
+        Number of quadrature nodes along each axis.
+
+    Returns
+    -------
+    gauss_pts : np.ndarray, shape (n1*n2*n3, 3)
+    weights   : np.ndarray, shape (n1*n2*n3,)
+    """
     nodes1, weights1 = np.polynomial.legendre.leggauss(n1)
     nodes2, weights2 = np.polynomial.legendre.leggauss(n2)
     nodes3, weights3 = np.polynomial.legendre.leggauss(n3)
@@ -1071,6 +1136,24 @@ def trapezoidal_rule_1d_pts(a, b, n):
     return xi, weights
 
 def trapezoidal_rule_3d_pts(a, b, c, d, p, q, n):
+    """Generate 3-D composite trapezoidal-rule quadrature points and weights.
+
+    Parameters
+    ----------
+    a, b : float
+        Integration limits along x.
+    c, d : float
+        Integration limits along y.
+    p, q : float
+        Integration limits along z.
+    n : int
+        Number of sub-intervals per axis (yields (n+1)^3 points).
+
+    Returns
+    -------
+    pts     : np.ndarray, shape ((n+1)**3, 3)
+    weights : np.ndarray, shape ((n+1)**3,)
+    """
     xi = np.linspace(a, b, n + 1)
     yj = np.linspace(c, d, n + 1)
     zk = np.linspace(p, q, n + 1)
@@ -1111,6 +1194,23 @@ def find_nearest(array, value):
     return idx
 
 def gen_gauge_configurations(A_pi_here):
+    """Build all derived gauge-phase arrays from a given A_pi matrix.
+
+    Computes the traced, plus-plus, cross-cell, and cross-cell-plus-plus
+    exponential phase arrays needed by the GMFT Hamiltonian.
+
+    Parameters
+    ----------
+    A_pi_here : np.ndarray, shape (n_cells, 4)
+        Static gauge field for each magnetic unit cell.
+
+    Returns
+    -------
+    A_pi_rs_traced_here     : np.ndarray
+    A_pi_rs_traced_pp_here  : np.ndarray
+    A_pi_rs_rsp_here        : np.ndarray
+    A_pi_rs_rsp_pp_here     : np.ndarray
+    """
     size = A_pi_here.shape[0]
     A_pi_rs_traced_here = np.zeros((size, 4, 4), dtype=np.complex128)
     for i in range(size):
@@ -1137,6 +1237,7 @@ def gen_gauge_configurations(A_pi_here):
     return A_pi_rs_traced_here, A_pi_rs_traced_pp_here, A_pi_rs_rsp_here, A_pi_rs_rsp_pp_here
 
 def xi_mean_field_110(xi, n1, n2, n4, unitcellCoord):
+    """Build the xi (on-site) mean-field parameter array for a [110] field direction."""
     size = len(unitcellCoord)
     xitemp = np.zeros((size, 4),dtype=complex)
     for i in range(size):
@@ -1144,6 +1245,7 @@ def xi_mean_field_110(xi, n1, n2, n4, unitcellCoord):
                                  , xi[0,1]*np.exp(1j*np.pi*(n2*unitcellCoord[i,2]+n4)), xi[0,3]])
     return xitemp
 def xi_mean_field_111(xi, n1, n5, unitcellCoord):
+    """Build the xi (on-site) mean-field parameter array for a [111] field direction."""
     size = len(unitcellCoord)
     xitemp = np.zeros((size, 4),dtype=complex)
     for i in range(size):
@@ -1151,6 +1253,7 @@ def xi_mean_field_111(xi, n1, n5, unitcellCoord):
                                  , xi[0,1]*np.exp(1j*np.pi*(n1*unitcellCoord[i,2]+n5)), xi[0,0]])
     return xitemp
 def xi_mean_field_001(xi, n1, n2, n4, unitcellCoord):
+    """Build the xi (on-site) mean-field parameter array for a [001] field direction."""
     size = len(unitcellCoord)
     xitemp = np.zeros((size, 4),dtype=complex)
     for i in range(size):
@@ -1158,6 +1261,7 @@ def xi_mean_field_001(xi, n1, n2, n4, unitcellCoord):
                                  , xi[0,1]*np.exp(1j*np.pi*(n2*unitcellCoord[i,2]+n4)), xi[0,0]])
     return xitemp
 def chi_mean_field_110(chi, n1, n2, n3, n4, unitcellCoord):
+    """Build the chi (bond) mean-field parameter matrix for a [110] field direction."""
     size = len(unitcellCoord)
     chitemp = np.zeros((size, 4, 4),dtype=complex)
     for i in range(size):
@@ -1174,6 +1278,7 @@ def chi_mean_field_110(chi, n1, n2, n3, n4, unitcellCoord):
         chitemp[i] = A
     return chitemp
 def chi_mean_field_111(chi, n1, n5, unitcellCoord):
+    """Build the chi (bond) mean-field parameter matrix for a [111] field direction."""
     size = len(unitcellCoord)
     chitemp = np.zeros((size, 4, 4),dtype=complex)
     for i in range(size):
@@ -1189,6 +1294,7 @@ def chi_mean_field_111(chi, n1, n5, unitcellCoord):
                                [chi01, chi13, chi23,0]])
     return chitemp
 def chi_mean_field_001(chi, n1, n2, n4, n5, unitcellCoord):
+    """Build the chi (bond) mean-field parameter matrix for a [001] field direction."""
     size = len(unitcellCoord)
     chitemp = np.zeros((size, 4, 4),dtype=complex)
     for i in range(size):
@@ -1268,28 +1374,11 @@ def plthk0fBZ(ax):
     ax.plot(BZ[:,0], BZ[:,1], '--', zorder=9, color='w')
 
 def plthh2kfBZ(ax):
-    return 0
-    # Gamma = np.array([[0,0]])
-    # K = np.array([[3/4,0]])
-    # X = np.array([[0.5,0.5]])
-    # ax.scatter(Gamma[:,0], Gamma[:,1], zorder=10,s=asize)
-    # ax.scatter(K[:,0], K[:,1], zorder=10)
-    # # ax.scatter(W[:,0], W[:,1], zorder=10)
-    # ax.scatter(X[:,0], X[:,1], zorder=10)
-    # # ax.scatter(U[:,0], U[:,1], zorder=10)
-    # # ax.scatter(L[:,0], L[:,1], zorder=10)
-    # ax.text(Gamma[:,0]+0.05, Gamma[:,1]+0.05, r'$\Gamma$')
-    # ax.text(K[:,0]+0.05, K[:,1]+0.05, r'$K$')
-    # ax.text(X[:,0]+0.05, X[:,1]+0.05, r'$X$')
-    # BZ = np.array([[3/4,0],
-    #                [1/3,1/3],
-    #                [-1/3,1/3],
-    #                [-3/4,0],
-    #                [-1/3,-1/3],
-    #                [1/3,-1/3],
-    #                [3/4,0]])
-    #
-    # ax.plot(BZ[:,0], BZ[:,1], '--', zorder=9, color='w')
+    """Overlay high-symmetry points and BZ boundary for the (h, h, 2k) plane.
+
+    Not yet implemented.
+    """
+    raise NotImplementedError("plthh2kfBZ is not yet implemented.")
 
 def plt1dhhlfBZ(ax):
     Gamma = np.array([[0,0],[2,0],[-2,0]])
@@ -1302,6 +1391,22 @@ def plt1dhhlfBZ(ax):
     ax.axvline(x=-1, color='w', label='axvline - full height', linestyle='dashed')
 
 def XYZparambuilder(JPm, JPmax, JP1m, JP1max, nK):
+    """Build a triangular grid of (Jpm, Jpmpm) parameter pairs for phase-diagram scans.
+
+    Parameters
+    ----------
+    JPm, JPmax : float
+        Min/max of the first coupling axis.
+    JP1m, JP1max : float
+        Min/max of the second coupling axis.
+    nK : int
+        Number of grid points per axis.
+
+    Returns
+    -------
+    np.ndarray, shape (M, 2)
+        Flattened array of parameter pairs covering the upper triangle.
+    """
     JH = np.mgrid[JPm:JPmax:1j * nK, JP1m:JP1max:1j * nK].reshape(2,-1).T.reshape(nK,nK,2)
     split = int(nK/2)
     JH1 = JH[0:split, :,:]
@@ -1316,6 +1421,7 @@ def XYZparambuilder(JPm, JPmax, JP1m, JP1max, nK):
 
 
 def inverseXYZparambuilder(M):
+    """Reconstruct the full square parameter grid from the triangular output of ``XYZparambuilder``."""
     split = len(M)
     temp = np.copy(M[0:split, 0:split])
     temp = temp.T
@@ -1330,23 +1436,5 @@ def inverseXYZparambuilder(M):
     return orig
 
 def FFFluxGen(flux):
+    """Generate the flux vector [3φ, φ, φ, φ] for a uniform flux ansatz."""
     return np.array([3*flux, flux, flux, flux])
-# JH = np.arange(100).reshape((10,10))
-# nK = 10
-# split = int(nK/2)
-# JH1 = JH[0:split, :]
-# JH2 = np.transpose(JH[split:, split:], (1,0))
-#
-# for i in range(1,split):
-#     JH2[i-1,i:] = JH1[i-1,i-1:split-1]
-# A = np.zeros((split,2*split+1))
-# A[:,0:split] = JH2
-# A[:, split:] = JH1[:, split-1:]
-#
-# A = A.reshape((1,-1)).T
-#
-# A = A.reshape((5,11))
-#
-# B = inverseXYZparambuilder(A)
-# # A = XYZparambuilder(0, 1, 10)
-# print()

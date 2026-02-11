@@ -1,73 +1,79 @@
+"""Z2 gauge flux computation on the pyrochlore lattice.
+
+This module constructs gauge connection matrices A_pi for different
+flux configurations (pi-flux, 0-flux, mixed) on the pyrochlore lattice
+and computes Z2 fluxes through the four types of hexagonal plaquettes
+(labeled A=012, B=123, C=230, D=301).
+
+The pyrochlore dual lattice is FCC, so each tetrahedron has 12 nearest
+neighbours and 4 types of flux rings. Each ring involves 3 tetrahedra
+and 6 gauge bonds. The flux through a ring is the product of gauge
+connection factors around the hexagonal plaquette.
+
+Flux configurations are parameterized by integers n1, n2 which select
+0 or pi flux on each ring type. Different magnetic field directions
+([111], [110], [001]) impose different symmetry constraints on the
+allowed flux patterns.
+"""
 import numpy as np
 from opt_einsum import contract
+
+
 def indexRule(K, unitCell):
+    """Map a lattice site to its sublattice index within the unit cell.
+
+    Uses modular arithmetic on the second and third coordinates to
+    determine the equivalent sublattice position.
+
+    Args:
+        K: 3-component integer lattice vector (e1, e2, e3).
+        unitCell: 4x3 array of sublattice positions in the unit cell.
+
+    Returns:
+        3-component array [0, K2%2, K3%2] identifying the sublattice.
+    """
     K1, K2, K3 = K
     return np.array([0, K2%2, K3%2])
+
+
 def getIndex(K, unitCell):
+    """Find which sublattice index (0-3) a site belongs to.
+
+    Args:
+        K: 3-component sublattice position (from indexRule).
+        unitCell: 4x3 array of sublattice positions.
+
+    Returns:
+        Integer sublattice index (0, 1, 2, or 3).
+    """
     for i in range(4):
         if (K == unitCell[i]).all():
             return i
+
+
 def calFlux(site, A_pi, unitCell):
-    # pyrochlore's dual lattice is FCC so each tetrahedron has 12 nearest neighbour. In the format of [(e1,e2,e3), unitcell index]
-    # [(1, 0, 0), 0], [(0, 1, 0), 1], [(0, 0, 1), 2]
-    # [-(1, 0, 0), 0], [-(0, 1, 0), 1], [-(0, 0, 1), 2]
-    # [(1, -1, 0), 1], [(1, 0, -1), 2], [(0, 1, -1), 3]
-    # [(-1, 1, 0), 1], [(-1, 0, 1), 2], [(0, -1, 1), 3]
+    """Compute the Z2 flux through all 12 hexagonal plaquettes around a tetrahedron.
 
-    # Like in Alaric's result, the unit flux are 012, 123, 230, 301,
+    Each tetrahedron has 6 edges, each contributing to 2 flux rings,
+    giving 12 total. These are grouped into 4 types (A, B, C, D) with
+    3 rings each:
+        A (012): rings in the plane perpendicular to [1,1,1]
+        B (123): rings in the plane perpendicular to [-1,-1,1]
+        C (230): rings in the plane perpendicular to [-1,1,-1]
+        D (301): rings in the plane perpendicular to [1,-1,-1]
 
-    # A tetrahedron has 6 sides. Each sides will affect 2 flux rings. For example, the 01 side will be accounted in 012 and 301
-    # Therefore, each tetrahedron will have 12 affect flux rings. In the case, where our unit cell is defined like a diamond
-    # there are in total,
+    Each hexagonal ring involves 3 tetrahedra and accumulates gauge
+    phases A_pi[sublattice, bond] around the loop.
 
-    # Let us think about this in terms of the kagome lattice first, in Alaric's result, they claim that pi pi 0 0 flux has
-    # pi flux on 012 and 123, in another word, if we look from the perpendicular angle to these flux rings (looking at a kagome)
-    # then all of the flux rings on that surface will be pi flux.
+    Args:
+        site: 3-component integer vector (e1, e2, e3) of the tetrahedron.
+        A_pi: 4x4 gauge connection matrix A_pi[sublattice, bond].
+        unitCell: 4x3 array of sublattice positions in the unit cell.
 
-    # So let us think about the first question, how does a pi flux kagome look like in the first place.
-    # First of all, consider a surface with only one type of loop. For example, 012
-    # Notice that you need at least unit cell of 2 in order to make it pi flux. Since a hex ring will repeat each unit side twice,
-    # if you have only unit cell of one then it will simply be accounted for twice, resulting in 0 flux.
-
-    # The easiest pi flux unit cell is simply one cell with only one side pi flux and the other completely 0 flux
-
-    # Now let's consider it for a unit cell of four tetrahedron. First of all, what are the relevant flux rings for a single tetrahedron
-    # Let us compute this base case and then apply this for the four.
-
-    # Starting from the tetrahedron, we have 6 sides, let us label it with the same notation as in alaric's
-    # 01, 02, 03, 12, 13, 23
-    # First of all, let us realize to make a hex ring we require 3 tetrahedrons
-    # For 01, two flux rings are possible, 012, and 301.
-        # If we do 013, then the three tetrahedron required (first one being the starting one) labeled by (e1, e2, e3)
-        # are (0,0,0), (1, 0, -1), (0, 0, -1)
-        # To see a pattern. Notice 01 has vector direction (0,1,1). and since we choose the next bond to be 13 which has vector (-1, 0, 1)
-        # Therefore, the hex ring must be perpendicular to the surface spammed by these two vectors. That is, it must be perpendicular to
-        # (0, 1, 1) x (-1, 0, 1) = (1, 1, 1)
-    # Know that we know the tetrahedron involved, we consider the exact sites from the tetrahedron:
-    # [(0,0,0), 0, 1], [(-1, 0, 1), 3, 0], [(0, 0, -1), 1, 3] But this is easy since we know that it must follow from 013 cyclic order. Let us do this for
-    # All sides and flux rings:
-    # 01:
-        #012: [(0,0,0), 0, 1], [(1, -1, 0), 2, 0], [(0, -1, 0), 1, 2] A
-        #013: [(0,0,0), 0, 1], [(1, 0, -1), 3, 0], [(0, 0, -1), 1, 3] D
-    # 02:
-        #021: [(0,0,0), 0, 2], [(-1, 1, 0), 1, 0], [(-1, 0, 0), 2, 1] A
-        #023: [(0,0,0), 0, 2], [(0, 1, -1), 3, 0], [(0, 0, -1), 2, 3] C
-    # 03:
-        #031: [(0,0,0), 0, 3], [(-1, 0, 1), 1, 0], [(-1, 0, 0), 3, 1] D
-        #032: [(0,0,0), 0, 3], [(0, -1, 1), 2, 0], [(0, -1, 0), 3, 2] C
-    # 12:
-        #120: [(0,0,0), 1, 2], [(0, 1, 0), 0, 1], [(1, 0, 0), 2, 0] A
-        #123: [(0,0,0), 1, 2], [(0, 1, -1), 3, 1], [(1, 0, -1), 2, 3] B
-    # 13:
-        #130: [(0,0,0), 1, 3], [(0, 0, 1), 0, 1], [(1, 0, 0), 3, 0] D
-        #132: [(0,0,0), 1, 3], [(0, -1, 1), 2, 1], [(1, -1, 0), 3, 2] B
-    # 23:
-        #230: [(0,0,0), 2, 3], [(0, 1, 0), 0, 2], [(0, 0, 1), 3, 0] C
-        #231: [(0,0,0), 2, 3], [(-1, 1, 0), 1, 2], [(-1, 0, 1), 3, 1] B
-
-    # Let us label all 4 types of ring as 012 = A, 123 = B, 230 = C, 301 = D
-
-    # Now let us put this into code organized in terms of types of rings:
+    Returns:
+        fluxs: 4x3 array where fluxs[ring_type, instance] gives the
+               accumulated gauge phase for each of the 12 rings.
+    """
 
     rings = np.array([[[[0,0,0], [0, 1, 0]], [[1, -1, 0], [2, 0, 0]], [[0, -1, 0], [1, 2, 0]]],
                       [[[0,0,0], [0, 2, 0]], [[-1, 1, 0], [1, 0, 0]], [[-1, 0, 0], [2, 1, 0]]],
@@ -107,17 +113,37 @@ def calFlux(site, A_pi, unitCell):
     return fluxs
 
 def totalFlux(unitCell, A_pi):
+    """Compute total flux through all plaquettes for all sublattices.
+
+    Args:
+        unitCell: 4x3 array of sublattice positions.
+        A_pi: 4x4 gauge connection matrix.
+
+    Returns:
+        4x4x3 array of fluxes, reduced to [0, 2*pi] range.
+    """
     A = np.zeros((4,4,3))
     for i in range(4):
         A[i] = calFlux(unitCell[i], A_pi, unitCell)
-        # print('--------------------------------')
     return np.mod(A,2*np.pi)
 
 
 
 
-#Order of 123, 023, 013, 012
 def constructA_pi_110(Fluxs):
+    """Construct the gauge connection matrix for [110] field direction.
+
+    Builds a 4x4 gauge connection matrix A_pi from the flux configuration,
+    respecting the symmetry constraints of the [110] field direction.
+
+    Args:
+        Fluxs: 4-component array [A, B, C, D] of flux values through
+               each ring type.
+
+    Returns:
+        Tuple of (M, n1, n2) where M is the 4x4 gauge matrix mod 2*pi
+        and n1, n2 are integer flux indices.
+    """
     A00, A01, A02, n1, n2 = A_init110(Fluxs)
 
     A03 = A00
@@ -144,6 +170,14 @@ def constructA_pi_110(Fluxs):
     return np.mod(M, 2*np.pi), n1, n2
 
 def A_init110(Fluxs):
+    """Initialize gauge parameters for the [110] direction.
+
+    Args:
+        Fluxs: 4-component flux array [A, B, C, D].
+
+    Returns:
+        Array [A00, A01, A02, n1, n2] of initial gauge values and flux indices.
+    """
     A, B, C, D = Fluxs
     A00 = 0
     A01 = 0
@@ -153,10 +187,22 @@ def A_init110(Fluxs):
     return np.array([A00, A01, A02, n1,n2])
 
 def constructA_pi_001(Fluxs):
+    """Construct the gauge connection matrix for [001] field direction.
 
+    Builds a 4x4 gauge connection matrix A_pi from the flux configuration,
+    respecting the symmetry constraints of the [001] field direction
+    where flux types satisfy A=D and B=C.
+
+    Args:
+        Fluxs: 4-component array [A, B, C, D] of flux values.
+
+    Returns:
+        Tuple of (M, n1, 0) where M is the 4x4 gauge matrix mod 2*pi,
+        or -1 if the flux configuration is invalid.
+    """
     try:
         A00, n1 = A_init001(Fluxs)
-    except:
+    except (ValueError, TypeError):
         return -1
 
     A01 = A00
@@ -186,13 +232,34 @@ def constructA_pi_001(Fluxs):
     return np.mod(M, 2*np.pi), n1, 0
 
 def A_init001(Fluxs):
-    ## A=B, C=D
+    """Initialize gauge parameters for the [001] direction.
+
+    For [001] symmetry, the constraints are A=D and B=C.
+
+    Args:
+        Fluxs: 4-component flux array [A, B, C, D].
+
+    Returns:
+        Tuple (A00, n1) of initial gauge value and flux index.
+    """
     A, B, C, D = Fluxs
     A00 = 0
     n1 = int(A/ np.pi)
     return A00, n1
 
 def constructA_pi_111(Fluxs):
+    """Construct the gauge connection matrix for [111] field direction.
+
+    Builds a 4x4 gauge connection matrix A_pi from the flux configuration,
+    respecting the symmetry constraints of the [111] field direction
+    where C=D.
+
+    Args:
+        Fluxs: 4-component array [A, B, C, D] of flux values.
+
+    Returns:
+        Tuple of (M, n1, 0) where M is the 4x4 gauge matrix mod 2*pi.
+    """
     A00, A01, n1 = A_init111(Fluxs)
 
     A02 = A01
@@ -222,7 +289,16 @@ def constructA_pi_111(Fluxs):
 
 
 def A_init111(Fluxs):
-    ## C=D
+    """Initialize gauge parameters for the [111] direction.
+
+    For [111] symmetry, the constraint is C=D.
+
+    Args:
+        Fluxs: 4-component flux array [A, B, C, D].
+
+    Returns:
+        Array [A00, A01, n1] of initial gauge values and flux index.
+    """
     A, B, C, D = Fluxs
     A00 = 0
     A01 = 0
@@ -230,6 +306,16 @@ def A_init111(Fluxs):
     return np.array([A00,A01, n1])
 
 def generateflux111(n1):
+    """Generate a flux configuration for [111] field direction.
+
+    All four ring types have the same flux n1*pi.
+
+    Args:
+        n1: Integer flux index (0 for 0-flux, 1 for pi-flux).
+
+    Returns:
+        4-component flux array [A, B, C, D] mod 2*pi.
+    """
     A = n1*np.pi
     B= A
     C= A
@@ -237,6 +323,17 @@ def generateflux111(n1):
     return np.mod(np.array([A,B,C,D]), 2*np.pi)
 
 def generateflux001(n1, n2):
+    """Generate a flux configuration for [001] field direction.
+
+    Flux types satisfy A=D=n1*pi and B=C=n2*pi.
+
+    Args:
+        n1: Integer flux index for ring types A and D.
+        n2: Integer flux index for ring types B and C.
+
+    Returns:
+        4-component flux array [A, B, C, D] mod 2*pi.
+    """
     # A = 2 * C + n1 * np.pi
     # B = 2 * C - n2 * np.pi
     # D = C + (n1 - n2) * np.pi
@@ -247,27 +344,20 @@ def generateflux001(n1, n2):
     return np.mod(np.array([A,B,C,D]), 2*np.pi)
 
 def generateflux110(n1, n2):
+    """Generate a flux configuration for [110] field direction.
+
+    Flux types satisfy A=B=n1*pi and C=D=n2*pi.
+
+    Args:
+        n1: Integer flux index for ring types A and B.
+        n2: Integer flux index for ring types C and D.
+
+    Returns:
+        4-component flux array [A, B, C, D] mod 2*pi.
+    """
     A = n1 * np.pi
     B = A
     C = n2 * np.pi
     D = C
     return np.mod(np.array([A,B,C,D]), 2*np.pi)
-
-
-# test = np.array([[0,0,0],[0,1,0],[0,0,1],[0,1,1]])
-# # # fluxs=generateflux110(1,1)
-# # # print(fluxs)
-# fluxs = np.array([np.pi,np.pi,np.pi,np.pi])
-# # fluxs = np.array([0,0,np.pi,np.pi])
-# #
-# Api=constructA_pi_110(fluxs)
-# print(Api)
-# print(totalFlux(test,Api))
-
-
-# fluxs=generateflux111(1)
-# print(fluxs)
-# Api=constructA_pi_111(fluxs)
-# print(Api)
-# print(totalFlux(test,Api))
 
